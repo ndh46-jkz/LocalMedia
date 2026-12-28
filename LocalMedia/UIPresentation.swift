@@ -148,7 +148,7 @@ enum ErrorPresenter {
         if lower.contains("unavailable locally") || lower.contains("icloud") || lower.contains("ubiquitous") || lower.contains("symbolic-link") {
             return FriendlyError(
                 title: "Tệp không có sẵn trên máy",
-                message: "LocalMedia hoạt động hoàn toàn offline và không tải tệp từ iCloud hay dịch vụ đám mây.",
+                message: "Nén hoàn toàn trên thiết bị. Có thể tải bản gốc từ iCloud khi cần.",
                 suggestion: "Hãy tải tệp về máy trước (hoặc chọn từ mục Trên iPhone của tôi) rồi thử lại.",
                 technicalDetail: raw,
                 isUnverifiedOrUnsupported: true

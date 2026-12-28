@@ -133,7 +133,7 @@ struct MediaBrowserView: View {
                     .foregroundStyle(.secondary)
                 Text("Chưa có quyền truy cập Ảnh")
                     .font(.headline)
-                Text("LocalMedia chỉ đọc ảnh/video cục bộ trên máy, không tải từ iCloud và không xóa bản gốc. Bạn có thể cấp quyền giới hạn hoặc toàn bộ trong Cài đặt.")
+                Text("Nén hoàn toàn trên thiết bị. Có thể tải bản gốc từ iCloud khi cần. Bạn có thể cấp quyền giới hạn hoặc toàn bộ trong Cài đặt.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

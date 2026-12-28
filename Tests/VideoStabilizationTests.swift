@@ -1,0 +1,173 @@
+import XCTest
+@preconcurrency import AVFoundation
+@preconcurrency import Photos
+import VideoToolbox
+import CoreVideo
+import AudioToolbox
+@testable import LocalMedia
+
+final class VideoStabilizationTests: XCTestCase {
+    func testCameraMetadataAndVFRResourceToEncodeFullDecodeValidation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), storage = JobStorage(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: storage.root) }
+        // Structural simulations only: NOT real Camera/ReplayKit files or device acceptance.
+        for (codec, audio, metadata, portrait) in [(AVVideoCodecType.h264, true, true, true), (.hevc, true, true, false), (.h264, false, false, false), (.h264, true, false, true)] {
+            let source = root.appendingPathComponent(UUID().uuidString + ".mov"), job = try storage.make()
+            try await StabilizationFixture.make(source, codec: codec, audio: audio, metadata: metadata, portrait: portrait)
+            let original = try JobStorage.hash(source, stop: StopFlag())
+            let staged = try await Task.detached {
+                try PhotoResourceCopy.stage(in: job, expectedVideo: true, stop: StopFlag(), facts: StructureDiagnostic(resources: ["video", "adjustmentBaseVideo"], selectedResource: "video")) { receive, complete in
+                    do { receive(try Data(contentsOf: source)); complete(nil) } catch { complete(error) }; return {}
+                }
+            }.value
+            let info = try await VideoEngine.inspect(staged)
+            XCTAssertEqual(info.diagnostic.loadedTrackCount, 1 + (audio ? 1 : 0) + (metadata ? 4 : 0))
+            if metadata {
+                XCTAssertEqual(info.auxiliary.count, 4)
+                XCTAssertEqual(info.auxiliary.filter(\.preserve).count, 1)
+                XCTAssertTrue(info.diagnostic.tracks.contains { $0.identifiers.contains("mdta/com.apple.quicktime.video-orientation") })
+            }
+            let plan = try Planner.video(info.facts, preset: .balanced, hint: .auto)
+            let result = try await VideoEngine.run(source: staged, dir: job, info: info, plan: plan, stop: StopFlag())
+            let out = try await VideoEngine.inspect(result.output)
+            XCTAssertEqual(out.auxiliary.count, metadata ? 1 : 0)
+            XCTAssertEqual(out.video.preferredTransform, info.video.preferredTransform)
+            XCTAssertEqual(try VideoEngine.decode(asset: out.asset, track: out.video, stop: StopFlag()).count, 6)
+            if let a = out.audio { XCTAssertGreaterThan(try VideoEngine.decode(asset: out.asset, track: a, stop: StopFlag()).pcmFrames, 0) }
+            XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), original)
+            try storage.clean(job)
+        }
+    }
+    func testShiftedOrMissingPresentationFramesRemainBlocked() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = root.appendingPathComponent("a.mov"), b = root.appendingPathComponent("b.mov")
+        try await StabilizationFixture.make(a, codec: .h264, audio: false, metadata: false, portrait: false)
+        try await StabilizationFixture.make(b, codec: .h264, audio: false, metadata: false, portrait: false, offset: 0.01)
+        let source = try await VideoEngine.inspect(a), target = try await VideoEngine.inspect(b)
+        do {
+            try VideoValidation.compare(source: source, output: target, plan: Planner.video(source.facts, preset: .balanced, hint: .auto), stop: StopFlag())
+            XCTFail("A real 10ms shift cannot pass a time-quantization tolerance")
+        } catch let issue as CompatibilityIssue {
+            XCTAssertEqual(issue.facts.validation?.check, "frame_pts")
+            XCTAssertEqual(issue.facts.validation?.side, "comparison.video")
+            XCTAssertNotNil(issue.facts.validation?.source?.timescale)
+            XCTAssertFalse(issue.localizedDescription.contains(root.path))
+        }
+    }
+    func testMeBXIsNotBlanketAllowAndEssentialOrientationIsPreserved() throws {
+        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.video-orientation"], associations: ["metadataReferent.video"], facts: StructureDiagnostic()).preserve)
+        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.location.ISO6709"], facts: StructureDiagnostic()).preserve)
+        for ids in [[String](), ["mdta/private.secret"], ["mdta/com.apple.quicktime.camera.depth"]] {
+            XCTAssertThrowsError(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ids, facts: StructureDiagnostic()))
+        }
+        XCTAssertThrowsError(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.motion"], associations: ["inbound.unsupported"], facts: StructureDiagnostic()))
+        XCTAssertEqual(MetadataSchemaDiagnostic.names(["mdta/custom/private-name-GPS=secret"]), ["unrecognized_identifier_redacted"])
+    }
+    func testOnlyDocumentedPhotoNetworkRequirementOffersDownload() {
+        func error(_ domain: String, _ code: Int) -> Error {
+            ImportDiagnostics.issue("P_RESOURCE_READ", stage: "photos.resource_read", reason: "test", error: NSError(domain: domain, code: code))
+        }
+        XCTAssertEqual(PHPhotosError.Code.networkAccessRequired.rawValue, 3164)
+        XCTAssertTrue(PhotoCloudPolicy.requiresDownload(error(PHPhotosErrorDomain, 3164)))
+        for code in [3169, 3303, 3311, -1] { XCTAssertFalse(PhotoCloudPolicy.requiresDownload(error(PHPhotosErrorDomain, code))) }
+        XCTAssertFalse(PhotoCloudPolicy.requiresDownload(error("OtherDomain", 3164)))
+        XCTAssertFalse(PhotoCloudPolicy.wifiAllowed(satisfied: true, wifi: false, expensive: true))
+        XCTAssertFalse(PhotoCloudPolicy.wifiAllowed(satisfied: true, wifi: true, expensive: true))
+        XCTAssertTrue(PhotoCloudPolicy.wifiAllowed(satisfied: true, wifi: true, expensive: false))
+    }
+    func testDownloadCancellationDrainsCompletionBeforeCleanup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), storage = JobStorage(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: storage.root) }
+        let job = try storage.make(), stop = StopFlag()
+        do {
+            _ = try await Task.detached {
+                try PhotoResourceCopy.stage(in: job, expectedVideo: true, stop: stop, facts: StructureDiagnostic()) { receive, complete in
+                    receive(Data([0,0,0,16])); stop.cancel()
+                    return { complete(NSError(domain: PHPhotosErrorDomain, code: PHPhotosError.Code.userCancelled.rawValue)) }
+                }
+            }.value
+            XCTFail("Cancel must not finalize staging")
+        } catch { guard case MediaFailure.cancelled = error else { return XCTFail("Expected cancellation") } }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: job.appendingPathComponent("source.mov").path))
+        try storage.clean(job)
+    }
+}
+
+enum StabilizationFixture {
+    static func make(_ url: URL, codec: AVVideoCodecType, audio: Bool, metadata: Bool, portrait: Bool, offset: Double = 0) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: codec, AVVideoWidthKey: 640, AVVideoHeightKey: 480,
+            AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: true, AVVideoProfileLevelKey: codec == .hevc ? (kVTProfileLevel_HEVC_Main_AutoLevel as String) : AVVideoProfileLevelH264HighAutoLevel],
+            AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]])
+        input.mediaTimeScale = 60000
+        if portrait { input.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 480, ty: 0) }
+        let pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB, kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 480])
+        writer.add(input)
+        var sound: AVAssetWriterInput?
+        if audio {
+            let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000])
+            writer.add(a); sound = a
+        }
+        let ids = metadata ? ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.camera.intrinsic_matrix", "mdta/com.apple.quicktime.motion"] : []
+        var annotations = [(AVAssetWriterInput, AVAssetWriterInputMetadataAdaptor, String)]()
+        for id in ids {
+            var desc: CMFormatDescription?
+            let specs: [[String: Any]] = [[kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: id, kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: kCMMetadataBaseDataType_UTF8 as String]]
+            guard CMMetadataFormatDescriptionCreateWithMetadataSpecifications(allocator: kCFAllocatorDefault, metadataType: kCMMetadataFormatType_Boxed, metadataSpecifications: specs as CFArray, formatDescriptionOut: &desc) == noErr else { throw MediaFailure.invalid("Fixture metadata description") }
+            let m = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: desc)
+            writer.add(m); m.addTrackAssociation(withTrackOf: input, type: .metadataReferent)
+            annotations.append((m, AVAssetWriterInputMetadataAdaptor(assetWriterInput: m), id))
+        }
+        guard writer.startWriting() else { throw MediaFailure.invalid("Fixture writer start") }
+        writer.startSession(atSourceTime: .zero)
+        let deadline = Date().addingTimeInterval(30)
+        func ready(_ input: AVAssetWriterInput) async throws {
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing, Date() < deadline else { throw MediaFailure.invalid("Fixture readiness timeout") }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+        for (index, time) in [3.0, 3.0166667, 3.0666667, 3.1, 3.35, 3.5].enumerated() {
+            try await ready(input)
+            var pixel: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pixels.pixelBufferPool!, &pixel) == kCVReturnSuccess else { throw MediaFailure.invalid("Fixture pixels") }
+            CVPixelBufferLockBaseAddress(pixel!, [])
+            memset(CVPixelBufferGetBaseAddress(pixel!), Int32(40 + index * 12), CVPixelBufferGetDataSize(pixel!))
+            CVPixelBufferUnlockBaseAddress(pixel!, [])
+            guard pixels.append(pixel!, withPresentationTime: CMTime(seconds: time + offset, preferredTimescale: 60000)) else { throw MediaFailure.invalid("Fixture append video") }
+        }
+        input.markAsFinished()
+        if let sound {
+            var asbd = AudioStreamBasicDescription(mSampleRate: 44100, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked, mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+            var desc: CMAudioFormatDescription?
+            guard CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &desc) == noErr else { throw MediaFailure.invalid("Fixture PCM description") }
+            for index in 0..<16 {
+                try await ready(sound)
+                var block: CMBlockBuffer?
+                CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: 2048, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: 2048, flags: 0, blockBufferOut: &block)
+                CMBlockBufferFillDataBytes(with: 0, blockBuffer: block!, offsetIntoDestination: 0, dataLength: 2048)
+                var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 44100), presentationTimeStamp: CMTime(value: Int64(133623 + index * 1024), timescale: 44100), decodeTimeStamp: .invalid)
+                var sample: CMSampleBuffer?, size = 2
+                CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: desc, sampleCount: 1024, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
+                guard sound.append(sample!) else { throw MediaFailure.invalid("Fixture append audio") }
+            }
+            sound.markAsFinished()
+        }
+        for (m, adaptor, id) in annotations {
+            try await ready(m)
+            let item = AVMutableMetadataItem(); item.identifier = AVMetadataIdentifier(rawValue: id); item.dataType = kCMMetadataBaseDataType_UTF8 as String; item.value = "fixture-annotation" as NSString
+            guard adaptor.append(AVTimedMetadataGroup(items: [item], timeRange: CMTimeRange(start: CMTime(value: 3, timescale: 1), duration: CMTime(value: 4, timescale: 5)))) else { throw MediaFailure.invalid("Fixture append metadata") }
+            m.markAsFinished()
+        }
+        writer.endSession(atSourceTime: CMTime(seconds: 3.8 + offset, preferredTimescale: 60000))
+        writer.finishWriting {}
+        while writer.status == .writing {
+            guard Date() < deadline else { writer.cancelWriting(); throw MediaFailure.invalid("Fixture finalize timeout") }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        guard writer.status == .completed else { throw MediaFailure.invalid("Fixture writer failed") }
+    }
+}

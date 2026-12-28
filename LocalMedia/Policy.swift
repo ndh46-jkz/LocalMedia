@@ -20,6 +20,7 @@ struct Plan: Sendable {
     let bitrate: Int
     let estimatedBytes: Int64
     let explanation: String
+    let transformation = VideoTransformation()
 }
 enum MediaFailure: LocalizedError {
     case unsupported(String), invalid(String), disk, cancelled

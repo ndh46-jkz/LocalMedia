@@ -141,9 +141,21 @@ struct HomeView: View {
                 .padding(.vertical, 8)
             }
 
+            if model.cloudChoice != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Tải bản gốc đã chọn từ iCloud?").font(.headline)
+                    Text("Ảnh báo cần truy cập mạng. Chỉ tải mục đã chọn sau khi bạn đồng ý. Nén và kiểm tra vẫn trên thiết bị.").font(.caption)
+                    Toggle("Chỉ tải qua Wi-Fi", isOn: $model.downloadWiFiOnly)
+                    Text("Khi bật, ứng dụng kiểm tra Wi-Fi và hủy yêu cầu nếu phát hiện đổi mạng. PhotoKit không có khóa cấm dữ liệu di động riêng cho từng yêu cầu.").font(.caption2).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Tải bản gốc") { model.confirmCloudDownload() }.buttonStyle(.borderedProminent)
+                        Button("Bỏ qua") { model.dismissCloudChoice() }.buttonStyle(.bordered)
+                    }
+                }.padding(14).background(Color(.secondarySystemBackground))
+            }
             if model.busy {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    if let progress = model.downloadProgress { ProgressView(value: progress).frame(width: 60) } else { ProgressView() }
                     Text(model.stage)
                         .font(.subheadline)
                     Spacer()
@@ -244,7 +256,7 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Xử lý cục bộ • chỉ lưu bản sao", systemImage: "wifi.slash")
                         .font(.subheadline.weight(.semibold))
-                    Text("• Ứng dụng không kết nối mạng, nhưng trình chọn/provider của iOS (Files/Photos) vẫn có thể tự đồng bộ hoặc tải ngoài ứng dụng.\n• Để kiểm thử offline nghiêm ngặt, dùng mục Trên iPhone của tôi và bật Chế độ máy bay.\n• Không xóa hoặc ghi đè tệp gốc; hàng đợi tối đa 20 mục, xử lý từng mục một.")
+                    Text("• Nén hoàn toàn trên thiết bị. Có thể tải bản gốc từ iCloud khi cần.\n• Để kiểm thử offline nghiêm ngặt, dùng mục Trên iPhone của tôi và bật Chế độ máy bay.\n• Không xóa hoặc ghi đè tệp gốc; hàng đợi tối đa 20 mục, xử lý từng mục một.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -481,9 +493,9 @@ private struct PrivacyDiagnosticsSheet: View {
         NavigationStack {
             List {
                 Section("Quyền riêng tư & offline") {
-                    Text("LocalMedia xử lý cục bộ trên thiết bị, không kết nối mạng, không phân tích người dùng và không dùng encoder bên ngoài.")
+                    Text("Nén hoàn toàn trên thiết bị. Có thể tải bản gốc từ iCloud khi cần.")
                         .font(.subheadline)
-                    Text("Bản gốc không bao giờ bị xóa hoặc ghi đè. Tệp chỉ trên iCloud sẽ bị từ chối; tuy nhiên ứng dụng không thể đảm bảo iOS (iCloud Photos hoặc Files provider) ngừng đồng bộ ngoài app.")
+                    Text("Chỉ tải bản gốc đã chọn từ iCloud Photos khi bạn xác nhận, có tiến trình và hủy. Không upload, máy chủ nén, analytics hoặc telemetry. Không xóa hay ghi đè bản gốc. iOS có thể đồng bộ ngoài app.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text("Lưu ý cài đặt: LiveContainer dùng chung quyền hệ thống và không cô lập sandbox giữa các app con. Với dữ liệu riêng tư, nên cài độc lập qua SideStore.")

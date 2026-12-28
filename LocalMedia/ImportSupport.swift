@@ -123,20 +123,25 @@ enum PhotoResourceCopy {
     typealias Cancel = @Sendable () -> Void
     /// Both PhotoKit and regression fixtures use this exact completion -> close -> finalize ordering.
     static func stage(in directory: URL, expectedVideo: Bool, stop: StopFlag, facts: StructureDiagnostic,
+                      accessCheck: @Sendable () throws -> Void = {},
                       start: (_ receive: @escaping Receiver, _ complete: @escaping Completion) -> Cancel) throws -> URL {
+        try accessCheck()
         let pending = directory.appendingPathComponent("source.pending")
         guard !FileManager.default.fileExists(atPath: pending.path), FileManager.default.createFile(atPath: pending.path, contents: nil) else { throw MediaFailure.disk }
         let stream = try PhotoStream(url: pending, stop: stop)
         let done = DispatchSemaphore(value: 0), result = PhotoCompletion()
         let cancel = start({ stream.receive($0) }, { result.error = $0; done.signal() })
+        var accessFailure: Error?
         while done.wait(timeout: .now() + 0.1) == .timedOut {
-            do { try stop.check(); try stream.check() } catch { cancel() }
+            do { try stop.check(); try stream.check(); try accessCheck() }
+            catch { accessFailure = error; cancel() }
         }
         do { try stream.close() }
         catch let error as MediaFailure { throw error }
         catch { throw ImportDiagnostics.issue("P_STAGE_CLOSE", stage: "photos.resource_close", reason: "Không đóng/đồng bộ được tệp staging.", error: error, facts: facts) }
         try stop.check()
-        if let error = result.error { throw ImportDiagnostics.issue("P_RESOURCE_READ", stage: "photos.resource_read", reason: "Không đọc được resource cục bộ; có thể thiếu quyền hoặc cần iCloud. Không tự tải qua mạng.", error: error, facts: facts) }
+        if let accessFailure { throw accessFailure }
+        if let error = result.error { throw ImportDiagnostics.issue("P_RESOURCE_READ", stage: "photos.resource_read", reason: "Không đọc được resource đã chọn. Xem native domain/code để phân biệt cần mạng, mất quyền, resource thiếu hoặc lỗi mạng.", error: error, facts: facts) }
         return try StagingFile.finalize(pending, in: directory, expectedVideo: expectedVideo, stop: stop, facts: facts)
     }
 }
