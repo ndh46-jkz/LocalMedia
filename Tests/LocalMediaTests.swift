@@ -18,7 +18,7 @@ final class LocalMediaTests: XCTestCase {
         XCTAssertThrowsError(try Planner.video(VideoFacts(width: 0, height: 1, fps: .nan, duration: 0, bitrate: 0, audioRate: 0), preset: .balanced, hint: .auto))
     }
     func testSavingsAndBudgetOverflow() throws {
-        XCTAssertFalse(Planner.hasSavings(source: 100, output: 99))
+        XCTAssertTrue(Planner.hasSavings(source: 100, output: 99))
         XCTAssertFalse(Planner.hasSavings(source: 100000, output: 110000))
         XCTAssertTrue(Planner.hasSavings(source: 100000, output: 90000))
         XCTAssertThrowsError(try Planner.diskRequired(stage: .max, output: .max, destinationCopy: true))

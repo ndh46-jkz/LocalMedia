@@ -295,8 +295,7 @@ struct MediaBrowserView: View {
             Button("Đọc dung lượng cục bộ") { library.measureSizes(selectedIDs) }.disabled(library.measuringSizes)
             Spacer()
             Button("Bỏ chọn") {
-                selectedIDs.removeAll()
-                selectedMap.removeAll()
+                clearSelection()
             }
             .font(.subheadline)
             .buttonStyle(.bordered)
@@ -304,8 +303,7 @@ struct MediaBrowserView: View {
             Button {
                 guard selectedIDs.count + pendingCount <= SelectionPolicy.maxQueueCount else { showLimitAlert = true; return }
                 let ordered = library.choices(for: selectedIDs)
-                selectedIDs.removeAll()
-                selectedMap.removeAll()
+                clearSelection()
                 onQueue(ordered)
             } label: {
                 Text(selectedIDs.count == 1 ? "Chọn mục này" : "Tiếp tục (\(selectedIDs.count))")
@@ -334,6 +332,7 @@ struct MediaBrowserView: View {
             if kept.count != selectedIDs.count {
                 let keptSet = Set(kept)
                 selectedIDs = kept
+                library.setSelecting(!kept.isEmpty)
                 selectedMap = selectedMap.filter { keptSet.contains($0.key) }
             }
         }
@@ -346,6 +345,7 @@ struct MediaBrowserView: View {
         if selectedMap[item.id] != nil {
             selectedMap.removeValue(forKey: item.id)
             selectedIDs.removeAll { $0 == item.id }
+            library.setSelecting(!selectedIDs.isEmpty)
             return
         }
         selectedMap[item.id] = true
@@ -510,7 +510,7 @@ private struct PhotoGridCell: View {
     }
 }
 
-private struct PhotoAssetPreviewSheet: View {
+struct PhotoAssetPreviewSheet: View {
     let choice: PhotoChoice
     let library: PhotoLibraryModel
     @Environment(\.dismiss) private var dismiss

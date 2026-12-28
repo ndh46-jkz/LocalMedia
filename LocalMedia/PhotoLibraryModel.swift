@@ -220,7 +220,7 @@ struct ThumbnailTickets {
             fetch.enumerateObjects { asset, _, _ in versions[asset.localIdentifier] = .some(asset.modificationDate) }
             CompressionIndex.shared.reconcile(versions, fullAccess: authorization == .authorized)
         }
-        if selecting { deferredReload = true; libraryRevision += 1; return }
+        if selecting { cancelAllThumbnails(clearCache: true); deferredReload = true; libraryRevision += 1; return }
         thumbnailCache.removeAllObjects()
         if filter == .albums {
             loadAlbums()

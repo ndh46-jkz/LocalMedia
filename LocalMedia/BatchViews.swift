@@ -1,4 +1,5 @@
 import SwiftUI
+@preconcurrency import Photos
 
 struct CompressionSettingsView: View {
     @ObservedObject var preferences = CompressionPreferences.shared
@@ -18,6 +19,7 @@ struct AutomaticBatchView: View {
     @ObservedObject var batch: AutomaticBatch
     @ObservedObject var library: PhotoLibraryModel
     let selected: [String]
+    @State private var reviewItem: PhotoChoice?
     @State private var scope = 0
     @State private var media: BatchMedia = .both
     @State private var preset: Preset = .extreme
@@ -52,6 +54,9 @@ struct AutomaticBatchView: View {
                         if session.configuration.action == .review {
                             ForEach(session.items.filter { session.eligibleIDs.contains($0.id) }) { item in
                                 Toggle("Mục \((session.items.firstIndex(where: { $0.id == item.id }) ?? 0) + 1) · \(UIFormat.bytes(item.sourceBytes ?? 0)) → \(UIFormat.bytes(item.outputBytes ?? 0))", isOn: Binding(get: { chosen.contains(item.id) }, set: { if $0 { chosen.insert(item.id) } else { chosen.remove(item.id) } }))
+                                if let id = item.outputID {
+                                    Button("Xem bản nén") { if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject { reviewItem = PhotoChoice(asset: asset) } }
+                                }
                             }
                         }
                         Button("Xóa các bản gốc đủ điều kiện", role: .destructive) { confirmDelete = true }
@@ -79,6 +84,7 @@ struct AutomaticBatchView: View {
             }
             NavigationLink("Cài đặt ngưỡng") { CompressionSettingsView() }
         }.navigationTitle("Nén tự động")
+            .sheet(item: $reviewItem) { PhotoAssetPreviewSheet(choice: $0, library: library) }
             .confirmationDialog("Nén số lượng lớn", isPresented: $confirmLarge, titleVisibility: .visible) {
                 Button("Vẫn tiếp tục") { begin() }; Button("Quay lại", role: .cancel) {}
             } message: {

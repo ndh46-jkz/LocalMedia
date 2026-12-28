@@ -14,7 +14,7 @@ struct VerifiedPhotoCopy: Codable, Sendable {
     let sourceDigest: String, outputDigest: String
     let sourceBytes: Int64, outputBytes: Int64
     let sourceModified: Date?, destinationModified: Date?
-    var minimumSavings: Int = 0
+    var minimumSavings: Int = 30
     var canReplace: Bool { sourceID != destinationID && SavingsAssessment(source: sourceBytes, output: outputBytes, threshold: minimumSavings).status == .meets }
 }
 struct PhotoSaveOutcome: Sendable {

@@ -36,6 +36,11 @@ struct BatchSession: Codable, Sendable {
         id = UUID(); self.configuration = configuration
         var seen = Set<String>(); items = ids.filter { seen.insert($0).inserted }.map { BatchItem(id: $0) }
     }
+    mutating func beginNext() -> Int? {
+        guard let index = items.firstIndex(where: { $0.state == .pending }) else { return nil }
+        items[index].state = .processing
+        return index
+    }
     var processed: Int { items.filter { ![.pending, .processing, .saving].contains($0.state) }.count }
     var saved: Int { items.filter { $0.state == .saved }.count }
     var potential: Int64 { items.filter { $0.state == .saved && $0.deletion != .deleted }.reduce(0) { $0 + max(0, ($1.sourceBytes ?? 0) - ($1.outputBytes ?? 0)) } }
@@ -63,8 +68,8 @@ enum BatchPersistence {
         guard let data = try? Data(contentsOf: sessionURL), data.count < 64 * 1024 * 1024 else { return nil }
         return try? JSONDecoder().decode(BatchSession.self, from: data)
     }
-    static func commit(for session: UUID, index: Int) -> String? {
-        guard let data = try? Data(contentsOf: commitURL), let record = try? JSONDecoder().decode(BatchCommitRecord.self, from: data), record.session == session, record.index == index else { return nil }
+    static func commit(for session: UUID, index: Int, url: URL = commitURL) -> String? {
+        guard let data = try? Data(contentsOf: url), let record = try? JSONDecoder().decode(BatchCommitRecord.self, from: data), record.session == session, record.index == index else { return nil }
         return record.outputID
     }
 }
@@ -88,6 +93,7 @@ enum BatchWork {
     @Published private(set) var phase = "Sẵn sàng"
     @Published var message: String?
     @Published var recoveryChoice = false
+    private var loaded = false
     private var pauseRequested = false, endRequested = false
     private var flag = StopFlag()
     private var committing = false
@@ -99,10 +105,11 @@ enum BatchWork {
                 recovered.recoverInterruptedItems(); session = recovered; recoveryChoice = !recovered.ended
                 phase = recovered.ended ? "Phiên đã kết thúc" : "Có phiên cần tiếp tục hoặc kết thúc"
             }
+            loaded = true
         }
     }
     func start(ids: [String], configuration: BatchConfiguration) {
-        guard !running else { return }
+        guard loaded, !running else { return }
         session = BatchSession(ids: ids, configuration: configuration); recoveryChoice = false
         resume()
     }
@@ -118,7 +125,8 @@ enum BatchWork {
     }
     private func checkpoint() async throws {
         guard let session else { return }
-        try await Task.detached { try BatchPersistence.write(session, to: BatchPersistence.sessionURL) }.value
+        do { try await Task.detached { try BatchPersistence.write(session, to: BatchPersistence.sessionURL) }.value }
+        catch { pauseRequested = true; message = "Không ghi được checkpoint; phiên đã tạm dừng."; throw error }
     }
     @discardableResult private func checkpointOrPause() async -> Bool {
         do { try await checkpoint(); return true }
@@ -130,11 +138,12 @@ enum BatchWork {
         UIApplication.shared.isIdleTimerDisabled = true
         Task {
             await reconcileUncertainSaves()
-            while !pauseRequested, let index = session?.items.firstIndex(where: { $0.state == .pending }) {
+            while !pauseRequested {
                 guard UIApplication.shared.applicationState == .active else { pauseRequested = true; break }
                 let permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
                 guard permission == .authorized || permission == .limited else { message = "Mất quyền Ảnh; cấp lại quyền rồi tiếp tục."; break }
                 guard ![.serious, .critical].contains(ProcessInfo.processInfo.thermalState) else { message = "Thiết bị đang nóng; phiên đã tạm dừng."; break }
+                guard let index = session?.beginNext() else { break }
                 flag = StopFlag()
                 await process(index)
             }
@@ -197,8 +206,8 @@ enum BatchWork {
                 session?.items[index].state = PhotoCloudPolicy.requiresDownload(error) ? .skipped : .failed
                 session?.items[index].note = PhotoCloudPolicy.requiresDownload(error) ? "Cần iCloud; phiên không cho phép tải" : "Không xử lý được mục này; nguồn giữ nguyên"
             }
-            let codes = NativeErrorCode.chain(error)
-            if (error as? MediaFailure).map({ if case .disk = $0 { return true }; return false }) == true || codes.contains(where: { $0.domain == PHPhotosErrorDomain && [3305, 3310, 3311].contains($0.code) }) {
+            let codes = (error as? CompatibilityIssue)?.facts.nativeErrors ?? NativeErrorCode.chain(error)
+            if codes.contains(where: { $0.domain == NSCocoaErrorDomain && $0.code == NSFileWriteOutOfSpaceError }) || (error as? MediaFailure).map({ if case .disk = $0 { return true }; return false }) == true || codes.contains(where: { $0.domain == PHPhotosErrorDomain && [3305, 3310, 3311].contains($0.code) }) {
                 pauseRequested = true; message = "Thiếu dung lượng hoặc quyền Ảnh; khắc phục rồi tiếp tục phiên."
             }
         }
