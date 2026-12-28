@@ -37,3 +37,24 @@ allowlists and exhaustive metadata preservation. Earlier handoffs are historical
 - Files import remains HOLD. No MiniCC changes, new dependencies, FFmpeg or unrelated features.
 - DEVICE_PENDING until the user confirms real iPhone 11/iOS 18.7/LiveContainer behavior,
   including Camera, screen recording save and authorized replacement. Synthetic CI is not device acceptance.
+
+## Current amendment — Compression Tracking & Automatic Batch
+
+The user's latest task replaces the fixed 5%/4 KB saving rule and session-only/manual
+batch restrictions. Encoding constants remain unchanged. Defaults are 15/30/45/60%,
+configurable 0–100 in steps of 5. Compare actual byte ratios before UI rounding. Manual
+positive savings below threshold may be saved deliberately; automatic mode skips them.
+No repeated encoding or quality reduction to reach a threshold.
+
+Use a persistent local verified-output index and optional LocalMedia/schema/preset marker.
+Never label a source merely because it was processed. No global metadata scan, private
+fileSize KVC, cloud size probes, or cloud index sync. Unknown sizes sort last. Manual queue
+retains its cap; automatic sessions snapshot unique source IDs and have no 20/50 cap.
+
+Automatic sessions freeze configuration, process one item at a time, save/verify during
+execution and delete nothing until an explicit end-of-session confirmation. Checkpoint
+saving intent before PhotoKit and persist placeholder IDs when available. Reconcile known
+IDs using saved-output hashes; unresolved commit windows need review and are never blindly
+saved again. No exactly-once claim across filesystem/PhotoKit. Recovery never auto-deletes.
+Source/output revalidation and public PhotoKit confirmation remain mandatory. Deletion can
+sync through iCloud Photos; Recently Deleted means capacity need not be physically free yet.

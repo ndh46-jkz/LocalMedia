@@ -292,6 +292,7 @@ struct ThumbnailTickets {
             clearData()
             return
         }
+        if filter == .albums && selectedAlbum == nil { scopeIDs = []; orderedIDs = []; visibleItems = []; totalCount = 0; loadedCount = 0; return }
         isLoading = true
         cancelAllThumbnails()
 

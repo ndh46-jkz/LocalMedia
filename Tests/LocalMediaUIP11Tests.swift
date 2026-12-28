@@ -25,7 +25,7 @@ final class LocalMediaUIP11Tests: XCTestCase {
     func testByteAndSavingsFormattingForNoSavingsCase() {
         let source: Int64 = 1_776_000
         let output: Int64 = 1_762_000
-        XCTAssertFalse(Planner.hasSavings(source: source, output: output))
+        XCTAssertTrue(Planner.hasSavings(source: source, output: output))
         let pct = UIFormat.savingsPercent(source: source, output: output)
         XCTAssertGreaterThan(pct, 0.7)
         XCTAssertLessThan(pct, 0.9)
