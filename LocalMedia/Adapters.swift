@@ -127,7 +127,7 @@ enum PhotosAdapter {
             return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: \(propertyDetail) Đã lưu nhưng chưa đọc lại được. Giữ bản gốc; kiểm tra Ảnh trước khi lưu lại.")
         }
     }
-    static func verifyReplacement(_ copy: VerifiedPhotoCopy, in job: URL) async throws -> Bool {
+    static func verifyReplacement(_ copy: VerifiedPhotoCopy, in job: URL, stop: StopFlag) async throws -> Bool {
         guard copy.canReplace,
               let source = PHAsset.fetchAssets(withLocalIdentifiers: [copy.sourceID], options: nil).firstObject,
               let saved = PHAsset.fetchAssets(withLocalIdentifiers: [copy.destinationID], options: nil).firstObject,
@@ -137,8 +137,8 @@ enum PhotosAdapter {
             let dir = job.appendingPathComponent(folder)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
             let actual = try await Task.detached {
-                let url = try stage(PhotoChoice(asset: asset), dir: dir, stop: StopFlag()) // Local only; no implicit iCloud consent.
-                return try JobStorage.hash(url, stop: StopFlag())
+                let url = try stage(PhotoChoice(asset: asset), dir: dir, stop: stop) // Local only; no implicit iCloud consent.
+                return try JobStorage.hash(url, stop: stop)
             }.value
             guard actual == hash else { return false }
         }
@@ -162,8 +162,9 @@ enum PhotosAdapter {
     }
     /// One verify-then-delete boundary, shared by single and batch actions. Injectable I/O
     /// lets regression tests prove that failures never reach PhotoKit's destructive call.
-    static func replace(_ copies: [VerifiedPhotoCopy], storage: JobStorage,
-                        verify: @Sendable (VerifiedPhotoCopy, URL) async throws -> Bool = { try await verifyReplacement($0, in: $1) },
+    static func replace(_ copies: [VerifiedPhotoCopy], storage: JobStorage, stop: StopFlag = StopFlag(),
+                        willDelete: @Sendable () async -> Void = {},
+                        verify: (@Sendable (VerifiedPhotoCopy, URL) async throws -> Bool)? = nil,
                         remove: @Sendable ([VerifiedPhotoCopy]) async throws -> Void = { try await deleteSources($0) }) async -> String {
         let sourceIDs = Set(copies.map(\.sourceID))
         var eligible = [VerifiedPhotoCopy](), jobs = [URL](), deleteJobs = [URL](), seen = Set<String>()
@@ -171,14 +172,23 @@ enum PhotosAdapter {
         for copy in copies where copy.canReplace && !sourceIDs.contains(copy.destinationID) && seen.insert(copy.sourceID).inserted {
             do {
                 let job = try storage.make(); jobs.append(job)
-                if try await verify(copy, job) { eligible.append(copy); deleteJobs.append(job) }
+                try stop.check()
+                let matches: Bool
+                if let verify { matches = try await verify(copy, job) }
+                else { matches = try await verifyReplacement(copy, in: job, stop: stop) }
+                if matches { eligible.append(copy); deleteJobs.append(job) }
             } catch { /* Any inability to re-read/hash the exact original and saved copy vetoes deletion. */ }
         }
         guard !eligible.isEmpty else { return "Đã giữ bản gốc: chưa có bản nén đủ điều kiện và được xác minh lại để thay thế." }
         do {
+            try stop.check()
             for job in deleteJobs { try storage.state(job, "deleting") }
+            await willDelete()
+            try stop.check()
             try await remove(eligible)
             return "Đã thay thế \(eligible.count) bản gốc. \(copies.count - eligible.count) mục không đủ điều kiện được giữ lại."
+        } catch MediaFailure.cancelled {
+            return "Đã hủy thay thế. Bản nén đã lưu; bản gốc được giữ lại."
         } catch {
             return "Bản nén đã lưu. Chưa xác nhận xóa bản gốc (có thể đã hủy hoặc thiếu quyền). Kiểm tra Ảnh; LocalMedia không tự thử xóa lại."
         }

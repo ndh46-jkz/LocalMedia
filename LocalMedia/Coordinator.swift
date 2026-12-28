@@ -504,9 +504,12 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         guard !busy, !replacementCopies.isEmpty else { return }
         let copies = replacementCopies
         replacementCopies = [] // Consume consent once, even if native completion becomes uncertain.
-        busy = true; phase = .saving; stage = "Đang xác minh lại các bản đã lưu…"
+        busy = true; phase = .inspecting; stage = "Đang xác minh lại các bản đã lưu…"
+        stop = StopFlag(); let flag = stop
         Task {
-            lastSavedMessage = await PhotosAdapter.replace(copies, storage: storage)
+            lastSavedMessage = await PhotosAdapter.replace(copies, storage: storage, stop: flag, willDelete: { [weak self] in
+                await MainActor.run { self?.phase = .saving; self?.stage = "Đang chờ iOS xác nhận xóa bản gốc…" }
+            })
             idle(); phase = .savedVerified
         }
     }
@@ -523,7 +526,11 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                 if outcome.verified {
                     if replacing, let copy = outcome.copy {
                         replacementCopies.removeAll { $0.sourceID == copy.sourceID }
-                        lastSavedMessage = await PhotosAdapter.replace([copy], storage: storage)
+                        phase = .inspecting; stage = "Đang xác minh lại trước khi thay thế…"
+                        stop = StopFlag(); let flag = stop
+                        lastSavedMessage = await PhotosAdapter.replace([copy], storage: storage, stop: flag, willDelete: { [weak self] in
+                            await MainActor.run { self?.phase = .saving; self?.stage = "Đang chờ iOS xác nhận xóa bản gốc…" }
+                        })
                     } else {
                         lastSavedMessage = "Đã lưu và xác minh bản sao trong Ảnh."
                         if let copy = outcome.copy {

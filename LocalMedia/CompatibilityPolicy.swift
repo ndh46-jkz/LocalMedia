@@ -22,8 +22,6 @@ struct TrackDiagnostic: Codable, Sendable {
     let codecs: [String]
     let segments: Int
     let formatCount: Int
-    var identifiers: [String] = []
-    var associations: [String] = []
     var classification: String?
     var start: Double?, end: Double?, duration: Double?
     var timescale: Int32?
@@ -78,7 +76,7 @@ enum PhotoResourcePolicy {
     }
 }
 
-enum AuxiliaryRole: String, Sendable { case timedMetadata, motionMetadata, timecode, presentationMetadata }
+enum AuxiliaryRole: String, Sendable { case timedMetadata, timecode, presentationMetadata }
 struct AuxiliaryTrack: Sendable {
     let index: Int, role: AuxiliaryRole
     let hasLocation: Bool

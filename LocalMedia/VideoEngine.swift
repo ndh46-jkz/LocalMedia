@@ -11,6 +11,7 @@ struct VideoInfo: @unchecked Sendable {
     let colors: [String: Any]
     let fileType: AVFileType
     let metadata: [AVMetadataItem]
+    var timedOrientation: Int? = nil
     var auxiliary: [AuxiliaryTrack] = []
     var diagnostic = StructureDiagnostic()
     var pixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -158,12 +159,15 @@ enum VideoEngine {
         guard videos.count == 1 else { try reject("V_MULTIPLE_VIDEO", "Có \(videos.count) track hình; chưa hỗ trợ ghép/chọn góc nhìn an toàn.") }
         guard audios.count <= 1 else { try reject("V_MULTIPLE_AUDIO", "Có \(audios.count) track tiếng; không tự bỏ hoặc trộn luồng âm thanh.") }
         var auxiliary = [AuxiliaryTrack]()
+        var timedOrientation: Int?
         for (index, track) in tracks.enumerated() where track.mediaType != .video && track.mediaType != .audio {
             let identifiers = track.mediaType == .metadata ? track.formatDescriptions.flatMap { (CMMetadataFormatDescriptionGetIdentifiers($0 as! CMFormatDescription) as? [String]) ?? [] } : []
             let classified = try TrackPolicy.auxiliary(index: index, type: track.mediaType.rawValue,
                 codecs: diagnostic.tracks[index].codecs, identifiers: identifiers, facts: diagnostic)
             if identifiers.contains("mdta/com.apple.quicktime.video-orientation") {
-                try checkTimedOrientation(asset: asset, track: track, stop: stop)
+                let value = try checkTimedOrientation(asset: asset, track: track, stop: stop)
+                if let timedOrientation, timedOrientation != value { try reject("V_ORIENTATION_CONFLICT", "Các track hướng hiển thị mâu thuẫn; chưa thể dựng đúng cách hiển thị.") }
+                timedOrientation = value
             }
             diagnostic.tracks[index].classification = classified.preserve ? "keep_basic_timed_metadata" : "omit_annotation"
             auxiliary.append(classified)
@@ -231,7 +235,7 @@ enum VideoEngine {
         StructureLog.shared.record("V_ACCEPTED", diagnostic)
         return VideoInfo(asset: asset, video: v, audio: a, facts: f,
             colors: [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix],
-            fileType: brand == "qt  " ? .mov : .mp4, metadata: assetMetadata, auxiliary: auxiliary, diagnostic: diagnostic, pixelFormat: pixelFormat)
+            fileType: brand == "qt  " ? .mov : .mp4, metadata: basicMetadata(assetMetadata), timedOrientation: timedOrientation, auxiliary: auxiliary, diagnostic: diagnostic, pixelFormat: pixelFormat)
     }
     static func basicMetadata(_ items: [AVMetadataItem]) -> [AVMetadataItem] {
         items.filter { item in
@@ -241,7 +245,7 @@ enum VideoEngine {
     }
     /// Constant timed orientation is copied beside the unchanged preferredTransform.
     /// Dynamic orientation needs a display composition; reject that actual case explicitly.
-    static func checkTimedOrientation(asset: AVAsset, track: AVAssetTrack, stop: StopFlag) throws {
+    static func checkTimedOrientation(asset: AVAsset, track: AVAssetTrack, stop: StopFlag) throws -> Int {
         let reader = try AVAssetReader(asset: asset), out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
         reader.add(out)
         let adaptor = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: out)
@@ -265,7 +269,8 @@ enum VideoEngine {
             }
             if !found { break }
         }
-        guard reader.status == .completed, orientation != nil else { throw VideoValidation.issue(side: "source.orientation", check: "reader_complete", expected: "orientation read to end", actual: "incomplete metadata", error: reader.error) }
+        guard reader.status == .completed, let orientation else { throw VideoValidation.issue(side: "source.orientation", check: "reader_complete", expected: "orientation read to end", actual: "incomplete metadata", error: reader.error) }
+        return orientation
     }
     static func metadata(_ items: [AVMetadataItem]) -> [String: MetadataValue] {
         var result = [String: MetadataValue]()
@@ -395,8 +400,7 @@ enum VideoEngine {
               outputInfo.video.preferredTransform == info.video.preferredTransform,
               (outputInfo.audio != nil) == (info.audio != nil) else { throw MediaFailure.invalid("Output geometry/orientation/track mismatch") }
         try VideoValidation.compare(source: info, output: outputInfo, plan: plan, stop: stop, expectedFrames: written.1)
-        var fields = MetadataDiff.compare(metadata(info.metadata), metadata(outputInfo.metadata))
-        if info.auxiliary.contains(where: { $0.hasLocation && !$0.preserve }) { fields.append(MetadataField(key: "timed.location", source: "Vị trí theo thời gian", target: "Track phụ không chép sang bản nén", state: .unsupported)) }
+        let fields = MetadataDiff.compare(metadata(info.metadata), metadata(outputInfo.metadata))
         let ready = dir.appendingPathComponent("ready.\(partial.pathExtension)")
         try FileManager.default.moveItem(at: partial, to: ready)
         return MediaResult(source: source, output: ready, sourceBytes: sourceBytes, outputBytes: try JobStorage.size(ready), fields: fields,

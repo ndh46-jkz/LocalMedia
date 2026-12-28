@@ -250,6 +250,45 @@ enum ErrorPresenter {
 }
 
 
+extension FieldState {
+    var displayNameVI: String {
+        switch self {
+        case .preserved: "Đã giữ nguyên"
+        case .transformed: "Đã chuyển đổi"
+        case .unsupported: "Chưa giữ được / khác"
+        case .missing: "Mới / không có ở gốc"
+        case .unverified: "Chưa xác minh"
+        }
+    }
+}
+
+enum SelectionPolicy {
+    static let maxQueueCount = 20
+
+    static func remainingSlots(pendingCount: Int, selectedCount: Int) -> Int {
+        max(0, maxQueueCount - pendingCount - selectedCount)
+    }
+
+    static func canToggleOn(id: String, currentSelected: Set<String>, pendingCount: Int) -> Bool {
+        if currentSelected.contains(id) { return true }
+        return pendingCount + currentSelected.count < maxQueueCount
+    }
+}
+
+enum UIStagePhase: Equatable, Sendable {
+    case idle
+    case staging
+    case readyToCompress
+    case inspecting
+    case encoding
+    case resultReady
+    case saving
+    case savedVerified
+    case savedUnverified
+    case failed
+    case cancelled
+}
+
 struct PlanSummary: Equatable, Sendable {
     let title: String
     let subtitle: String

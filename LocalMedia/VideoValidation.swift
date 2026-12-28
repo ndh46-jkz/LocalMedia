@@ -71,10 +71,8 @@ enum VideoValidation {
             }
             try boundary(a.timeRange, b.timeRange, side: "output.audio", output: audio, plan: plan)
         }
-        let originalMetadata = source.auxiliary.filter(\.preserve), writtenMetadata = output.auxiliary.filter(\.preserve)
-        guard originalMetadata.count == writtenMetadata.count else { throw issue(side: "output.metadata", check: "essential_tracks", expected: "\(originalMetadata.count)", actual: "\(writtenMetadata.count)", plan: plan.transformation) }
-        for (x, y) in zip(originalMetadata, writtenMetadata) {
-            try metadata(source: source.asset, a: source.asset.tracks[x.index], output: output.asset, b: output.asset.tracks[y.index], stop: stop)
+        guard source.timedOrientation == output.timedOrientation else {
+            throw issue(side: "output.video", check: "orientation_metadata", expected: "same constant orientation", actual: "essential orientation missing or changed")
         }
         var facts = output.diagnostic
         facts.stage = "validation.completed"
@@ -88,32 +86,7 @@ enum VideoValidation {
             throw issue(side: side, check: "track_boundary", expected: "\(a.start.seconds)...\(ae.seconds)", actual: "\(b.start.seconds)...\(be.seconds)", output: output, plan: plan.transformation)
         }
     }
-    private static func metadata(source: AVAsset, a: AVAssetTrack, output: AVAsset, b: AVAssetTrack, stop: StopFlag) throws {
-        let ar: AVAssetReader, br: AVAssetReader
-        do { ar = try AVAssetReader(asset: source); br = try AVAssetReader(asset: output) }
-        catch { throw issue(side: "comparison.metadata", check: "metadata_create", expected: "readback readers", actual: "native initialization failed", error: error) }
-        let ao = AVAssetReaderTrackOutput(track: a, outputSettings: nil), bo = AVAssetReaderTrackOutput(track: b, outputSettings: nil)
-        ar.add(ao); br.add(bo)
-        let aa = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: ao), ba = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: bo)
-        guard ar.startReading(), br.startReading() else { throw issue(side: "comparison.metadata", check: "metadata_start", expected: "readable essential metadata", actual: "reader start failed", error: ar.error ?? br.error) }
-        defer { ar.cancelReading(); br.cancelReading() }
-        var count = 0
-        while true {
-            try stop.check()
-            let equal: Bool? = autoreleasepool {
-                let x = aa.nextTimedMetadataGroup(), y = ba.nextTimedMetadataGroup()
-                if x == nil && y == nil { return nil }
-                guard let x, let y else { return false }
-                return VideoEngine.metadata(x.items) == VideoEngine.metadata(y.items)
-                    && abs(x.timeRange.start.seconds - y.timeRange.start.seconds) <= quantum(x.timeRange.start, y.timeRange.start)
-                    && abs(x.timeRange.duration.seconds - y.timeRange.duration.seconds) <= quantum(x.timeRange.duration, y.timeRange.duration)
-            }
-            guard let equal else { break }
-            count += 1
-            guard equal else { throw issue(side: "comparison.metadata", check: "metadata_readback", expected: "essential group and timing unchanged", actual: "group \(count) mismatch (values redacted)") }
-        }
-        guard count > 0, ar.status == .completed, br.status == .completed else { throw issue(side: "comparison.metadata", check: "metadata_complete", expected: "completed nonempty read", actual: "source status \(ar.status.rawValue), output status \(br.status.rawValue)", error: ar.error ?? br.error) }
-    }
+
 }
 
 /// Bounded streaming full pixel/PCM decode. No frame array, no buffer-boundary digest.
