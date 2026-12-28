@@ -213,6 +213,7 @@ struct ThumbnailTickets {
     }
 
     func handleLibraryUpdated() {
+        if selecting { cancelAllThumbnails(clearCache: true); deferredReload = true; libraryRevision += 1; return }
         let ids = Array(CompressionIndex.shared.records.keys)
         if !ids.isEmpty {
             let fetch = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
@@ -220,7 +221,6 @@ struct ThumbnailTickets {
             fetch.enumerateObjects { asset, _, _ in versions[asset.localIdentifier] = .some(asset.modificationDate) }
             CompressionIndex.shared.reconcile(versions, fullAccess: authorization == .authorized)
         }
-        if selecting { cancelAllThumbnails(clearCache: true); deferredReload = true; libraryRevision += 1; return }
         thumbnailCache.removeAllObjects()
         if filter == .albums {
             loadAlbums()

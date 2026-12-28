@@ -29,7 +29,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     @Published var lastSavedMessage: String?
     @Published var photosSaveSummary: String?
     @Published var cloudChoice: PhotoChoice?
-    @Published var downloadWiFiOnly = true
+    @Published var downloadWiFiOnly = UserDefaults.standard.object(forKey: "download.wifiOnly") as? Bool ?? true { didSet { UserDefaults.standard.set(downloadWiFiOnly, forKey: "download.wifiOnly") } }
     @Published var downloadProgress: Double?
     @Published var replacementCopies: [VerifiedPhotoCopy] = []
 

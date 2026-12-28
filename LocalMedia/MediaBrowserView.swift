@@ -9,6 +9,7 @@ struct MediaBrowserView: View {
     @ObservedObject var batch: AutomaticBatch
     let onQueue: ([PhotoChoice]) -> Void
 
+    @State private var visible = true
     @State private var selectedIDs: [String] = []
     @State private var selectedMap: [String: Bool] = [:]
     @State private var previewItem: PhotoChoice?
@@ -56,11 +57,14 @@ struct MediaBrowserView: View {
                 library.refreshAuthorization()
             }
         }
+        .onAppear { visible = true; pruneRevokedSelection() }
+        .onChange(of: batch.running) { running in library.setSelecting(running || !selectedIDs.isEmpty) }
         .onDisappear {
+            visible = false
             library.cancelAllThumbnails()
         }
         .onChange(of: library.libraryRevision) { _ in
-            pruneRevokedSelection()
+            if visible { pruneRevokedSelection() }
         }
         .sheet(item: $previewItem) { item in
             PhotoAssetPreviewSheet(choice: item, library: library)

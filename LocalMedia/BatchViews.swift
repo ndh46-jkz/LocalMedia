@@ -25,7 +25,7 @@ struct AutomaticBatchView: View {
     @State private var preset: Preset = .extreme
     @State private var action: BatchAction = .replace
     @State private var cloud = false
-    @State private var wifi = true
+    @AppStorage("download.wifiOnly") private var wifi = true
     @State private var confirmLarge = false
     @State private var confirmDelete = false
     @State private var snapshot: [String] = []
@@ -84,6 +84,8 @@ struct AutomaticBatchView: View {
             }
             NavigationLink("Cài đặt ngưỡng") { CompressionSettingsView() }
         }.navigationTitle("Nén tự động")
+            .onAppear { library.setSelecting(true) }
+            .onDisappear { library.setSelecting(batch.running || !selected.isEmpty) }
             .sheet(item: $reviewItem) { PhotoAssetPreviewSheet(choice: $0, library: library) }
             .confirmationDialog("Nén số lượng lớn", isPresented: $confirmLarge, titleVisibility: .visible) {
                 Button("Vẫn tiếp tục") { begin() }; Button("Quay lại", role: .cancel) {}
