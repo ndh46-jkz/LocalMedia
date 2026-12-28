@@ -1,6 +1,7 @@
 import SwiftUI
 import ImageIO
 @preconcurrency import AVFoundation
+@preconcurrency import Photos
 
 @MainActor final class Coordinator: ObservableObject {
     @Published var stage = "Choose confirmed local media"
@@ -15,6 +16,7 @@ import ImageIO
     @Published var hint: ContentHint = .auto
     let storage: JobStorage
     var dir: URL?
+    var sourceBase = "LocalMedia"
     var choice: PhotoChoice?
     var stop = StopFlag()
     init() {
@@ -39,6 +41,7 @@ import ImageIO
     func importFile(_ url: URL) {
         do {
             let job = try begin(), flag = stop
+            sourceBase = ExportName.base(url.lastPathComponent)
             stage = "Staging read-only local source…"
             Task {
                 do { source = try await Task.detached { try FilesAdapter.stage(url, dir: job, stop: flag) }.value; stage = "Source staged. Review the plan before encoding." }
@@ -50,6 +53,7 @@ import ImageIO
     func importPhoto(_ item: PhotoChoice) {
         do {
             let job = try begin(), flag = stop
+            sourceBase = ExportName.base(PHAssetResource.assetResources(for: item.asset).first?.originalFilename ?? "LocalMedia")
             choice = item; stage = "Reading local Photos resource…"
             Task {
                 do { source = try await Task.detached { try PhotosAdapter.stage(item, dir: job, stop: flag) }.value; stage = "Source staged. Review the plan before encoding." }
@@ -82,6 +86,7 @@ import ImageIO
         guard !busy, let source, let dir, !planText.isEmpty else { return }
         busy = true; UIApplication.shared.isIdleTimerDisabled = true
         let flag = stop, preset = preset, hint = hint, storage = storage
+        let started = Date()
         stage = "Encoding, then full decode and metadata readback…"
         Task {
             do {
@@ -100,6 +105,9 @@ import ImageIO
                     try storage.state(dir, "ready")
                     return result
                 }.value
+                if let result {
+                    Diagnostics.append(DiagnosticRecord(sourceBytes: result.sourceBytes, outputBytes: result.outputBytes, stats: result.stats, elapsedSeconds: Date().timeIntervalSince(started), thermal: ProcessInfo.processInfo.thermalState.rawValue, metadataWarnings: result.fields.filter { $0.state == .unsupported || $0.state == .unverified }.count))
+                }
                 stage = result?.hasSavings == true ? "Compression complete. Review output and metadata warnings." : "NO_SAVINGS: keep the original. You may explicitly save a validated copy."
             } catch {
                 stage = error.localizedDescription
@@ -112,22 +120,24 @@ import ImageIO
         guard !busy, !exportAttempted, warningAcknowledged, let result, let dir else { return }
         busy = true; exportAttempted = true; stage = "Finishing save…"
         Task {
-            do { stage = try await PhotosAdapter.save(result, original: choice, dir: dir, storage: storage) }
+            do { stage = try await PhotosAdapter.save(result, original: choice, dir: dir, storage: storage, basename: sourceBase) }
             catch { stage = "EXPORT_UNKNOWN/FAILED: check Photos before retrying; commit may be uncertain." }
             idle()
+            if stage.hasPrefix("EXPORTED_VERIFIED") { release() }
         }
     }
     func saveFiles(_ folder: URL) {
         guard !busy, !exportAttempted, warningAcknowledged, let result, let dir else { return }
         busy = true; exportAttempted = true; stage = "Finishing save…"
-        let storage = storage
+        let storage = storage, basename = sourceBase
         Task {
             do {
                 try storage.state(dir, "exporting")
-                stage = try await Task.detached { try FilesAdapter.save(result.output, folder: folder, stop: StopFlag()) }.value
+                stage = try await Task.detached { try FilesAdapter.save(result.output, folder: folder, stop: StopFlag(), basename: basename) }.value
                 try storage.state(dir, "verified")
             } catch { stage = "EXPORT_UNKNOWN/FAILED: check destination before retrying. A partial new copy may remain." }
             idle()
+            if stage.hasPrefix("EXPORTED_VERIFIED") { release() }
         }
     }
 }

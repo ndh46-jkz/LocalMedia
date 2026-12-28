@@ -22,6 +22,11 @@ struct HomeView: View {
                         Text("No app network, analytics or external encoder. Cloud-only Photos resources are declined. LiveContainer shares permissions and has no guest sandbox isolation: use trusted test media only. Independent SideStore installation is recommended for private data.")
                     }
                 }
+                DisclosureGroup("Local diagnostics") {
+                    Text("Up to 50 technical job records; no filenames, asset IDs, paths, GPS or content. Never uploaded.")
+                    Text("Records: \(Diagnostics.read().count)")
+                    Button("Clear diagnostics") { Diagnostics.clear() }
+                }
                 Section("Input") {
                     Button("Choose local file") { confirmLocal = true }
                     Button("Browse authorized Photos (latest 100)") {

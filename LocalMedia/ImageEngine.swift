@@ -14,6 +14,7 @@ struct MediaResult: Sendable {
     let fields: [MetadataField]
     let warning: String
     let isVideo: Bool
+    var stats: TechnicalStats? = nil
     var hasSavings: Bool { Planner.hasSavings(source: sourceBytes, output: outputBytes) }
 }
 enum ImageEngine {
@@ -101,6 +102,6 @@ enum ImageEngine {
         let ready = dir.appendingPathComponent("ready.\(ext)")
         try FileManager.default.moveItem(at: partial, to: ready)
         return MediaResult(source: source, output: ready, sourceBytes: bytes, outputBytes: try JobStorage.size(ready), fields: fields,
-            warning: "Only recognized embedded fields are compared. Arbitrary XMP, MakerNotes and unknown auxiliary metadata are unverified; review before saving.", isVideo: false)
+            warning: "Only recognized embedded fields are compared. Arbitrary XMP, MakerNotes and unknown auxiliary metadata are unverified; review before saving.", isVideo: false, stats: TechnicalStats(width: info.width, height: info.height, duration: 0, requestedBitrate: nil))
     }
 }

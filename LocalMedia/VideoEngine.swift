@@ -162,7 +162,10 @@ enum VideoEngine {
             guard reader.status == .completed else { throw MediaFailure.invalid("Reader did not complete") }
             let finished = DispatchSemaphore(value: 0)
             writer.finishWriting { finished.signal() }
-            while finished.wait(timeout: .now() + 0.1) == .timedOut { try stop.check() }
+            while finished.wait(timeout: .now() + 0.1) == .timedOut {
+                try stop.check()
+                guard Date() < deadline else { throw MediaFailure.invalid("Writer finalization timed out") }
+            }
             guard writer.status == .completed else { throw MediaFailure.invalid("Writer did not complete") }
         } catch {
             reader.cancelReading(); writer.cancelWriting()
@@ -191,7 +194,7 @@ enum VideoEngine {
         let ready = dir.appendingPathComponent("ready.\(partial.pathExtension)")
         try FileManager.default.moveItem(at: partial, to: ready)
         return MediaResult(source: source, output: ready, sourceBytes: sourceBytes, outputBytes: try JobStorage.size(ready), fields: fields,
-            warning: "Container/track metadata readback is limited to AVFoundation-visible fields. Unknown atoms, internal gaps and A/V marker equivalence need further fixture/device validation. Decode is not a visual-quality guarantee.", isVideo: true)
+            warning: "Container/track metadata readback is limited to AVFoundation-visible fields. Unknown atoms, internal gaps and A/V marker equivalence need further fixture/device validation. Decode is not a visual-quality guarantee.", isVideo: true, stats: TechnicalStats(width: info.facts.width, height: info.facts.height, duration: info.facts.duration, requestedBitrate: plan.bitrate))
     }
     struct Timeline {
         var first = Double.infinity, end = -Double.infinity, packet = 0.0

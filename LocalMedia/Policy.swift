@@ -78,3 +78,37 @@ final class StopFlag: @unchecked Sendable {
     func cancel() { lock.lock(); stopped = true; lock.unlock() }
     func check() throws { lock.lock(); let value = stopped; lock.unlock(); if value { throw MediaFailure.cancelled } }
 }
+
+struct TechnicalStats: Codable, Sendable {
+    let width: Int, height: Int
+    let duration: Double, requestedBitrate: Int?
+}
+struct DiagnosticRecord: Codable, Sendable {
+    let sourceBytes: Int64, outputBytes: Int64
+    let stats: TechnicalStats?
+    let elapsedSeconds: Double, thermal: Int
+    let metadataWarnings: Int
+}
+@MainActor enum Diagnostics {
+    static var url: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalMedia/diagnostics.json") }
+    static func read() -> [DiagnosticRecord] {
+        guard let data = try? Data(contentsOf: url), data.count < 1024 * 1024 else { return [] }
+        return (try? JSONDecoder().decode([DiagnosticRecord].self, from: data)) ?? []
+    }
+    static func append(_ record: DiagnosticRecord) {
+        var records = Array(read().suffix(49)); records.append(record)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(records).write(to: url, options: .atomic)
+        } catch { /* Diagnostic persistence must never turn an unverified job into success. */ }
+    }
+    static func clear() { try? Data("[]".utf8).write(to: url, options: .atomic) }
+}
+enum ExportName {
+    static func base(_ name: String) -> String {
+        let base = (name as NSString).deletingPathExtension
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ "))
+        let filtered = String(base.unicodeScalars.filter { allowed.contains($0) }.prefix(64))
+        return filtered.trimmingCharacters(in: .whitespaces).isEmpty ? "LocalMedia" : filtered
+    }
+}

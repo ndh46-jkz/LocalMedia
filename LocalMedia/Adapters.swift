@@ -42,7 +42,7 @@ enum PhotosAdapter {
         _ = try JobStorage.size(output)
         return output
     }
-    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage) async throws -> String {
+    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String) async throws -> String {
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard permission == .authorized || permission == .limited else { throw MediaFailure.invalid("Photos permission denied. Save to local Files instead.") }
         try storage.state(dir, "exporting")
@@ -50,7 +50,7 @@ enum PhotosAdapter {
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             let options = PHAssetResourceCreationOptions(); options.shouldMoveFile = false
-            options.originalFilename = "LocalMedia-\(UUID().uuidString).\(result.output.pathExtension)"
+            options.originalFilename = "\(basename)-LocalMedia-\(UUID().uuidString).\(result.output.pathExtension)"
             request.addResource(with: result.isVideo ? .video : .photo, fileURL: result.output, options: options)
             request.creationDate = original?.asset.creationDate
             request.location = original?.asset.location
@@ -99,12 +99,12 @@ enum FilesAdapter {
         if let failure { throw failure }
         return output
     }
-    static func save(_ ready: URL, folder: URL, stop: StopFlag) throws -> String {
+    static func save(_ ready: URL, folder: URL, stop: StopFlag, basename: String = "LocalMedia") throws -> String {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         let values = try folder.resourceValues(forKeys: [.isUbiquitousItemKey, .isDirectoryKey])
         guard values.isDirectory == true, values.isUbiquitousItem != true else { throw MediaFailure.unsupported("Choose a local destination folder") }
-        let target = folder.appendingPathComponent("LocalMedia-\(UUID().uuidString).\(ready.pathExtension)")
+        let target = folder.appendingPathComponent("\(basename)-LocalMedia-\(UUID().uuidString).\(ready.pathExtension)")
         try JobStorage.copy(ready, to: target, stop: stop)
         guard try JobStorage.hash(ready, stop: stop) == JobStorage.hash(target, stop: stop) else { return "EXPORTED_UNVERIFIED: new copy exists but hash differs." }
         return "EXPORTED_VERIFIED: new local copy re-opened; SHA-256 matches."

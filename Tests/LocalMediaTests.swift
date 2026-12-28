@@ -2,6 +2,7 @@ import XCTest
 import ImageIO
 import UniformTypeIdentifiers
 import CoreGraphics
+import CryptoKit
 @preconcurrency import AVFoundation
 @testable import LocalMedia
 
@@ -94,6 +95,86 @@ final class LocalMediaTests: XCTestCase {
         let local = atom("dref", Data([0,0,0,0, 0,0,0,1]) + atom("url ", Data([0,0,0,1])))
         try local.write(to: url)
         XCTAssertNoThrow(try ContainerGate.verify(url))
+    }
+    func testVFRPortraitAndAACOffsetRoundTrip() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try storage.make()
+        let movie = dir.appendingPathComponent("video.mov"), audioURL = dir.appendingPathComponent("audio.m4a")
+        try await makeVideo(movie, points: [0, 1, 2, 4, 6, 7, 10, 12, 15, 18, 20, 23], rotated: true)
+        try autoreleasepool {
+            let audio = try AVAudioFile(forWriting: audioURL, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96000])
+            let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 33600)!
+            buffer.frameLength = buffer.frameCapacity
+            let samples = buffer.floatChannelData![0]
+            for i in 0..<Int(buffer.frameLength) {
+                let time = Double(i) / 48000
+                let marker = [0.01, 0.34, 0.66].contains { abs(time - $0) < 0.01 }
+                samples[i] = marker ? Float(sin(Double(i) * 2 * .pi * 440 / 48000) * 0.25) : 0
+            }
+            try audio.write(from: buffer)
+        }
+        let composition = AVMutableComposition()
+        let video = AVURLAsset(url: movie), audio = AVURLAsset(url: audioURL)
+        let vt = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!
+        let sourceTrack = video.tracks(withMediaType: .video)[0]
+        try vt.insertTimeRange(CMTimeRange(start: .zero, duration: video.duration), of: sourceTrack, at: .zero)
+        vt.preferredTransform = sourceTrack.preferredTransform
+        let at = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!
+        try at.insertTimeRange(CMTimeRange(start: .zero, duration: audio.duration), of: audio.tracks(withMediaType: .audio)[0], at: CMTime(value: 960, timescale: 48000))
+        let combined = dir.appendingPathComponent("combined.mov")
+        let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough)!
+        export.outputURL = combined; export.outputFileType = .mov
+        await export.export()
+        XCTAssertEqual(export.status, .completed)
+        let info = try VideoEngine.inspect(combined)
+        XCTAssertNotNil(info.audio)
+        let result = try VideoEngine.run(source: combined, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .text), stop: StopFlag())
+        let output = try VideoEngine.inspect(result.output)
+        XCTAssertEqual(output.video.preferredTransform, info.video.preferredTransform)
+        XCTAssertNotNil(output.audio)
+        // AAC passthrough must preserve decoded marker PCM exactly, not merely endpoints.
+        XCTAssertEqual(try pcmHash(info.asset, track: info.audio!), try pcmHash(output.asset, track: output.audio!))
+    }
+    private func pcmHash(_ asset: AVAsset, track: AVAssetTrack) throws -> String {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+        reader.add(output); XCTAssertTrue(reader.startReading())
+        var hash = SHA256()
+        while let sample = output.copyNextSampleBuffer() {
+            guard let block = CMSampleBufferGetDataBuffer(sample) else { throw MediaFailure.invalid("PCM block missing") }
+            let length = CMBlockBufferGetDataLength(block)
+            var bytes = Data(count: length)
+            let status = bytes.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+            XCTAssertEqual(status, kCMBlockBufferNoErr)
+            hash.update(data: bytes)
+        }
+        XCTAssertEqual(reader.status, .completed)
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+    private func makeVideo(_ source: URL, points: [Int], rotated: Bool) async throws {
+        let writer = try AVAssetWriter(outputURL: source, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 480,
+            AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]])
+        if rotated { input.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 480, ty: 0) }
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB, kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 480])
+        writer.add(input); XCTAssertTrue(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+        let deadline = Date().addingTimeInterval(30)
+        for (index, pts) in points.enumerated() {
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing, Date() < deadline else { throw MediaFailure.invalid("Fixture writer timed out") }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            var pixel: CVPixelBuffer?
+            XCTAssertEqual(CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pixel), kCVReturnSuccess)
+            CVPixelBufferLockBaseAddress(pixel!, [])
+            memset(CVPixelBufferGetBaseAddress(pixel!), Int32(index * 12), CVPixelBufferGetDataSize(pixel!))
+            CVPixelBufferUnlockBaseAddress(pixel!, [])
+            XCTAssertTrue(adaptor.append(pixel!, withPresentationTime: CMTime(value: Int64(pts), timescale: 30)))
+        }
+        input.markAsFinished(); await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
     }
     func testSilentVideoEncodeAndFullDecode() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
