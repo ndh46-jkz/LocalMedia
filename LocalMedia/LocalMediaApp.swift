@@ -8,7 +8,10 @@ import AVKit
 struct HomeView: View {
     @StateObject private var model = Coordinator()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var importing = false, exporting = false, showPhotos = false, confirmLocal = false
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var showPhotos = false
+    @State private var confirmLocal = false
     @State private var previewSource = false
     var body: some View {
         NavigationStack {
@@ -62,8 +65,8 @@ struct HomeView: View {
                             Text("Photos library properties are separate from embedded metadata. Dates/GPS not inferred. Full decode checks readability, not perceptual quality.").font(.caption)
                         }
                         Toggle("I reviewed the warnings and want a new copy", isOn: $model.warningAcknowledged)
-                        Button("Save new copy to Photos") { model.savePhotos() }.disabled(!model.warningAcknowledged || model.busy)
-                        Button("Save new copy to confirmed local folder") { exporting = true }.disabled(!model.warningAcknowledged || model.busy)
+                        Button("Save new copy to Photos") { model.savePhotos() }.disabled(!model.warningAcknowledged || model.busy || model.exportAttempted)
+                        Button("Save new copy to confirmed local folder") { exporting = true }.disabled(!model.warningAcknowledged || model.busy || model.exportAttempted)
                     }
                 }
                 if model.source != nil || model.result != nil {

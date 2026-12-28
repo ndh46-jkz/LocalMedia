@@ -10,6 +10,7 @@ import ImageIO
     @Published var source: URL?
     @Published var photos = [PhotoChoice]()
     @Published var warningAcknowledged = false
+    @Published var exportAttempted = false
     @Published var preset: Preset = .balanced
     @Published var hint: ContentHint = .auto
     let storage: JobStorage
@@ -26,7 +27,7 @@ import ImageIO
     func release() {
         guard !busy else { return }
         if let dir { try? storage.clean(dir) }
-        dir = nil; source = nil; choice = nil; result = nil; planText = ""; warningAcknowledged = false
+        dir = nil; source = nil; choice = nil; result = nil; planText = ""; warningAcknowledged = false; exportAttempted = false
     }
     func begin() throws -> URL {
         guard !busy, source == nil else { throw MediaFailure.invalid("Finish or close the current item first") }
@@ -109,8 +110,8 @@ import ImageIO
         }
     }
     func savePhotos() {
-        guard !busy, warningAcknowledged, let result, let dir else { return }
-        busy = true; stage = "Finishing save…"
+        guard !busy, !exportAttempted, warningAcknowledged, let result, let dir else { return }
+        busy = true; exportAttempted = true; stage = "Finishing save…"
         Task {
             do { stage = try await PhotosAdapter.save(result, original: choice, dir: dir, storage: storage) }
             catch { stage = "EXPORT_UNKNOWN/FAILED: check Photos before retrying; commit may be uncertain." }
@@ -118,8 +119,8 @@ import ImageIO
         }
     }
     func saveFiles(_ folder: URL) {
-        guard !busy, warningAcknowledged, let result, let dir else { return }
-        busy = true; stage = "Finishing save…"
+        guard !busy, !exportAttempted, warningAcknowledged, let result, let dir else { return }
+        busy = true; exportAttempted = true; stage = "Finishing save…"
         let storage = storage
         Task {
             do {

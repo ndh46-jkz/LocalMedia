@@ -14,13 +14,21 @@ final class Pump: @unchecked Sendable {
     let input: AVAssetWriterInput, output: AVAssetReaderTrackOutput
     let stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter
     let group: DispatchGroup
+    let queue = DispatchQueue(label: "LocalMedia.pump")
     var ended = false
     init(input: AVAssetWriterInput, output: AVAssetReaderTrackOutput, stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter, group: DispatchGroup) {
         self.input = input; self.output = output; self.stop = stop; self.reader = reader; self.writer = writer; self.group = group
     }
+    func cancelAndDrain() {
+        queue.async { [self] in
+            guard !ended else { return }
+            ended = true
+            group.leave()
+        }
+    }
     func start(index: Int) {
         group.enter()
-        input.requestMediaDataWhenReady(on: DispatchQueue(label: "LocalMedia.pump.\(index)")) { [self] in
+        input.requestMediaDataWhenReady(on: queue) { [self] in
             guard !ended else { return }
             func end() { ended = true; input.markAsFinished(); group.leave() }
             do {
@@ -154,7 +162,8 @@ enum VideoEngine {
         } catch {
             reader.cancelReading(); writer.cancelWriting()
             // Drain callbacks before job-owned cleanup.
-            _ = group.wait(timeout: .now() + 5)
+            pumps.forEach { $0.cancelAndDrain() }
+            group.wait()
             throw error
         }
         let outputInfo = try inspect(partial)
@@ -167,7 +176,9 @@ enum VideoEngine {
             let tolerance = max(original.packet, output.packet, a.mediaType == .audio ? 2048.0 / 44100 : 1.0 / max(info.facts.fps, 1))
             guard abs(original.first - output.first) <= tolerance,
                   abs(original.end - output.end) <= tolerance,
-                  a.mediaType != .video || original.count == output.count else { throw MediaFailure.invalid("Full decode timeline or sample-count validation failed") }
+                  abs(original.totalDuration - output.totalDuration) <= tolerance,
+                  abs(original.maxGap - output.maxGap) <= tolerance,
+                  a.mediaType != .video || (original.count == output.count && original.timestampDigest == output.timestampDigest) else { throw MediaFailure.invalid("Full decode timeline or sample-count validation failed") }
         }
         var fields = MetadataDiff.compare(metadata(info.metadata), metadata(outputInfo.metadata))
         fields += MetadataDiff.compare(metadata(info.video.metadata), metadata(outputInfo.video.metadata)).map { MetadataField(key: "video.\($0.key)", source: $0.source, target: $0.target, state: $0.state) }
@@ -177,7 +188,11 @@ enum VideoEngine {
         return MediaResult(source: source, output: ready, sourceBytes: sourceBytes, outputBytes: try JobStorage.size(ready), fields: fields,
             warning: "Container/track metadata readback is limited to AVFoundation-visible fields. Unknown atoms, internal gaps and A/V marker equivalence need further fixture/device validation. Decode is not a visual-quality guarantee.", isVideo: true)
     }
-    struct Timeline { var first = Double.infinity, end = -Double.infinity, packet = 0.0; var count = 0 }
+    struct Timeline {
+        var first = Double.infinity, end = -Double.infinity, packet = 0.0
+        var count = 0, totalDuration = 0.0, maxGap = 0.0
+        var timestampDigest: UInt64 = 1469598103934665603
+    }
     static func decode(asset: AVAsset, track: AVAssetTrack, stop: StopFlag) throws -> Timeline {
         let reader = try AVAssetReader(asset: asset)
         let settings: [String: Any] = track.mediaType == .video ? [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] : [AVFormatIDKey: kAudioFormatLinearPCM]
@@ -196,6 +211,12 @@ enum VideoEngine {
                 let duration = CMSampleBufferGetDuration(sample).seconds
                 guard CMSampleBufferDataIsReady(sample), time.isFinite, duration.isFinite, duration >= 0,
                       track.mediaType != .video || CMSampleBufferGetImageBuffer(sample) != nil else { throw MediaFailure.invalid("Invalid decoded sample") }
+                if timeline.end.isFinite { timeline.maxGap = max(timeline.maxGap, time - timeline.end) }
+                timeline.totalDuration += duration
+                // Decoded presentation-order timestamps, quantized to milliseconds.
+                // This is deliberately strict: unsupported retiming fails closed.
+                let milliseconds = Int64((time * 1000).rounded())
+                timeline.timestampDigest = (timeline.timestampDigest ^ UInt64(bitPattern: milliseconds)) &* 1099511628211
                 timeline.first = min(timeline.first, time)
                 timeline.end = max(timeline.end, time + duration)
                 timeline.packet = max(timeline.packet, duration)
