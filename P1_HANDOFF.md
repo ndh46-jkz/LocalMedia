@@ -68,13 +68,13 @@ exports. No media, filenames, GPS or asset IDs in diagnostics/CI logs.
   conservative string readback (may warn on representational differences).
 - Preview is a single video player with source/output toggle; switching restarts
   playback. Images support tap zoom. Synchronized A/B seeking remains outstanding.
-- Ready files remain until Close or next-launch recovery. OS may clear Caches.
+- Ready files are released after verified save, Close or next-launch recovery. OS may clear Caches.
   Cancel waits for native work to release files. No bitstream resume.
-- Destination names currently use LocalMedia + UUID, not the source filename base.
+- Destination names retain a sanitized source basename with LocalMedia + UUID suffix.
 - Provider behavior cannot be guaranteed offline. OS picker/Photos sync is disclosed;
   strict local testing requires On My iPhone plus airplane mode.
-- Diagnostics are local status/metadata UI and technical sizes, not a persistent
-  aggregate job log. More fixture coverage and device calibration remain necessary.
+- Diagnostics retain at most 50 aggregate technical job records locally, with a clear
+  control and no upload. More fixture coverage and device calibration remain necessary.
 
 ## Initial preset constants (unmeasured)
 
@@ -129,7 +129,7 @@ until the mandatory acceptance gaps above are resolved. Any file failing content
 geometry, timing or color validation cannot be exported. Metadata-only uncertainty
 requires the explicit per-item warning acknowledgment.
 
-P1: source basename export naming, complete typed metadata/provenance inspection,
-controlled multi-item queue and persistent aggregate diagnostics, improve cancellation
+P1: complete typed metadata/provenance inspection,
+controlled multi-item queue, improve cancellation
 fault injection and destination verification coverage. No request to change source.
 P2: device-calibrated preset/thermal/performance tuning only after P1 acceptance.

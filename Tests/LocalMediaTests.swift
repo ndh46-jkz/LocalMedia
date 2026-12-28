@@ -143,7 +143,12 @@ final class LocalMediaTests: XCTestCase {
         let combined = dir.appendingPathComponent("combined.mov")
         let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough)!
         export.outputURL = combined; export.outputFileType = .mov
-        await export.export()
+        export.exportAsynchronously { }
+        let deadline = Date().addingTimeInterval(30)
+        while export.status == .waiting || export.status == .exporting || export.status == .unknown {
+            guard Date() < deadline else { export.cancelExport(); throw MediaFailure.invalid("Fixture composition export timed out") }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
         XCTAssertEqual(export.status, .completed)
         let info = try VideoEngine.inspect(combined)
         XCTAssertNotNil(info.audio)
@@ -153,6 +158,27 @@ final class LocalMediaTests: XCTestCase {
         XCTAssertNotNil(output.audio)
         // AAC passthrough must preserve decoded marker PCM exactly, not merely endpoints.
         XCTAssertEqual(try pcmHash(info.asset, track: info.audio!), try pcmHash(output.asset, track: output.audio!))
+        let a = try markerLuma(info.asset, track: info.video), b = try markerLuma(output.asset, track: output.video)
+        for (x, y) in zip(a, b) { XCTAssertLessThanOrEqual(abs(x - y), 12, "Head/mid/tail video markers changed beyond fixture tolerance") }
+    }
+    private func markerLuma(_ asset: AVAsset, track: AVAssetTrack) throws -> [Double] {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+        reader.add(output); XCTAssertTrue(reader.startReading())
+        var values = [Double](), count = 0
+        while let sample = output.copyNextSampleBuffer() {
+            if [0, 6, 11].contains(count), let pixel = CMSampleBufferGetImageBuffer(sample) {
+                CVPixelBufferLockBaseAddress(pixel, .readOnly)
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0)
+                let pointer = CVPixelBufferGetBaseAddressOfPlane(pixel, 0)!.assumingMemoryBound(to: UInt8.self)
+                values.append(Double(pointer[240 * stride + 320]))
+                CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
+            }
+            count += 1
+        }
+        XCTAssertEqual(reader.status, .completed)
+        XCTAssertEqual(values.count, 3)
+        return values
     }
     private func pcmHash(_ asset: AVAsset, track: AVAssetTrack) throws -> String {
         let reader = try AVAssetReader(asset: asset)
@@ -190,7 +216,12 @@ final class LocalMediaTests: XCTestCase {
             CVPixelBufferUnlockBaseAddress(pixel!, [])
             XCTAssertTrue(adaptor.append(pixel!, withPresentationTime: CMTime(value: Int64(pts), timescale: 30)))
         }
-        input.markAsFinished(); await writer.finishWriting()
+        input.markAsFinished(); writer.finishWriting { }
+        let finishDeadline = Date().addingTimeInterval(30)
+        while writer.status == .writing {
+            guard Date() < finishDeadline else { writer.cancelWriting(); throw MediaFailure.invalid("Fixture writer finish timed out") }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
         XCTAssertEqual(writer.status, .completed)
     }
     func testSilentVideoEncodeAndFullDecode() async throws {
@@ -212,7 +243,12 @@ final class LocalMediaTests: XCTestCase {
             CVPixelBufferUnlockBaseAddress(pixel!, [])
             XCTAssertTrue(adaptor.append(pixel!, withPresentationTime: CMTime(value: Int64(index), timescale: 30)))
         }
-        input.markAsFinished(); await writer.finishWriting()
+        input.markAsFinished(); writer.finishWriting { }
+        let finishDeadline = Date().addingTimeInterval(30)
+        while writer.status == .writing {
+            guard Date() < finishDeadline else { writer.cancelWriting(); throw MediaFailure.invalid("Fixture writer finish timed out") }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
         XCTAssertEqual(writer.status, .completed)
         let info = try VideoEngine.inspect(source)
         let plan = try Planner.video(info.facts, preset: .balanced, hint: .auto)

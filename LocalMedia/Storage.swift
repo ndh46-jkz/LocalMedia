@@ -34,17 +34,25 @@ final class JobStorage: @unchecked Sendable {
         dir.resolvingSymlinksInPath().standardizedFileURL == dir.standardizedFileURL &&
         UUID(uuidString: dir.lastPathComponent) != nil
     }
+    private func journal(_ dir: URL) -> Journal? {
+        guard isOwnedPath(dir) else { return nil }
+        let file = dir.appendingPathComponent("journal.json")
+        guard let values = try? file.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]),
+              values.isSymbolicLink != true, values.isRegularFile == true,
+              let size = values.fileSize, size <= 65536,
+              let data = try? Data(contentsOf: file),
+              let j = try? JSONDecoder().decode(Journal.self, from: data),
+              j.version == 1, j.id.uuidString == dir.lastPathComponent else { return nil }
+        return j
+    }
     func clean(_ dir: URL) throws {
-        guard isOwnedPath(dir), let data = try? Data(contentsOf: dir.appendingPathComponent("journal.json")),
-              let journal = try? JSONDecoder().decode(Journal.self, from: data), journal.version == 1,
-              journal.id.uuidString == dir.lastPathComponent else { throw MediaFailure.invalid("Cleanup refused: ownership not verified") }
+        guard journal(dir) != nil else { throw MediaFailure.invalid("Cleanup refused: ownership not verified") }
         try FileManager.default.removeItem(at: dir)
     }
     func recover() -> String? {
         var interrupted = 0, uncertain = 0
         for dir in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
-            guard isOwnedPath(dir), let data = try? Data(contentsOf: dir.appendingPathComponent("journal.json")),
-                  let j = try? JSONDecoder().decode(Journal.self, from: data), j.id.uuidString == dir.lastPathComponent else { continue }
+            guard let j = journal(dir) else { continue }
             if j.state == "exporting" { uncertain += 1 }
             interrupted += 1
             try? clean(dir)

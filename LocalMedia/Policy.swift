@@ -92,7 +92,8 @@ struct DiagnosticRecord: Codable, Sendable {
 @MainActor enum Diagnostics {
     static var url: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalMedia/diagnostics.json") }
     static func read() -> [DiagnosticRecord] {
-        guard let data = try? Data(contentsOf: url), data.count < 1024 * 1024 else { return [] }
+        guard let size = try? JobStorage.size(url), size < 1024 * 1024,
+              let data = try? Data(contentsOf: url) else { return [] }
         return (try? JSONDecoder().decode([DiagnosticRecord].self, from: data)) ?? []
     }
     static func append(_ record: DiagnosticRecord) {
