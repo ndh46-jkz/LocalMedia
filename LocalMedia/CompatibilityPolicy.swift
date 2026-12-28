@@ -95,7 +95,7 @@ enum TrackPolicy {
         guard associations.allSatisfy({ $0 == "metadataReferent.video" || $0 == "metadataReferent.audio" }) else {
             throw CompatibilityIssue(code: "V_AUX_ASSOCIATION", reason: "Track phụ có association chưa hỗ trợ; không tự bỏ.", facts: facts)
         }
-        let essential: Set<String> = ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.location.iso6709"]
+        let essential: Set<String> = ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.location.iso6709", "mdta/com.apple.quicktime.creationdate"]
         let allowedPrefixes = ["mdta/com.apple.quicktime.camera.", "mdta/com.apple.quicktime.motion", "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.face", "mdta/com.apple.quicktime.location."]
         let allowedExact: Set<String> = ["mdta/com.apple.quicktime.make", "mdta/com.apple.quicktime.model", "mdta/com.apple.quicktime.software", "mdta/com.apple.quicktime.creationdate"]
         let forbidden = ["cinematic", "depth", "disparity", "spatial", "stereo", "hdr", "orientation", "intrinsic_matrix", "extrinsic_matrix"]
@@ -111,7 +111,7 @@ enum TrackPolicy {
             throw CompatibilityIssue(code: code, reason: "Track #\(index) (\(type), codec \(codecs.joined(separator: ",")), \(identifiers.count) định danh): chưa xác minh được vai trò hoặc mang nội dung cần giữ; không tự loại bỏ.", facts: facts)
         }
         return AuxiliaryTrack(index: index, role: identifiers.contains(where: { essential.contains($0.lowercased()) }) ? .presentationMetadata : identifiers.contains(where: { $0.lowercased().contains("motion") }) ? .motionMetadata : .timedMetadata,
-                              hasLocation: identifiers.contains(where: { $0.lowercased().contains("location") }),
+                              hasLocation: identifiers.contains(where: { $0.lowercased() == "mdta/com.apple.quicktime.location.iso6709" }),
                               preserve: identifiers.contains(where: { essential.contains($0.lowercased()) }))
     }
 }
@@ -121,10 +121,13 @@ enum MetadataSchemaDiagnostic {
     static func names(_ identifiers: [String]) -> [String] {
         identifiers.prefix(64).map { id in
             let lower = id.lowercased()
-            let roots = ["mdta/com.apple.quicktime.camera.", "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.motion", "mdta/com.apple.quicktime.face", "mdta/com.apple.quicktime.location."]
-            let exact = ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.make", "mdta/com.apple.quicktime.model", "mdta/com.apple.quicktime.software", "mdta/com.apple.quicktime.creationdate"]
-            guard lower.utf8.count <= 160, lower.range(of: "^[a-z0-9/._-]+$", options: .regularExpression) != nil,
-                  exact.contains(lower) || roots.contains(where: { lower.hasPrefix($0) }) else { return "unrecognized_identifier_redacted" }
+            let exact: Set<String> = [
+                "mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.location.iso6709",
+                "mdta/com.apple.quicktime.make", "mdta/com.apple.quicktime.model", "mdta/com.apple.quicktime.software", "mdta/com.apple.quicktime.creationdate",
+                "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.face", "mdta/com.apple.quicktime.motion",
+                "mdta/com.apple.quicktime.camera.identifier", "mdta/com.apple.quicktime.camera.intrinsic_matrix", "mdta/com.apple.quicktime.camera.extrinsic_matrix",
+                "mdta/com.apple.quicktime.camera.framereadouttimeinmicroseconds", "mdta/com.apple.quicktime.camera.lens_stabilization_info"]
+            guard exact.contains(lower) else { return "unrecognized_identifier_redacted" }
             return lower
         }
     }

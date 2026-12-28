@@ -144,7 +144,11 @@ final class DecodeCursor {
             guard let sample = output.copyNextSampleBuffer() else {
                 summary.readerStatus = reader.status.rawValue
                 guard reader.status == .completed, summary.count > 0 else { throw VideoValidation.issue(side: side, check: "reader_complete", expected: "completed, positive decoded count", actual: "status \(reader.status.rawValue), count \(summary.count)", source: side.hasPrefix("source") ? summary : nil, output: side.hasPrefix("output") ? summary : nil, error: reader.error) }
-                if track.mediaType == .video { summary.end = summary.trackEnd }
+                if track.mediaType == .video {
+                    guard let previous, summary.trackEnd > previous.seconds else { throw VideoValidation.issue(side: side, check: "video_tail", expected: "positive final presentation duration", actual: "track ends at/before last PTS") }
+                    summary.maximumFrameDuration = max(summary.maximumFrameDuration, summary.trackEnd - previous.seconds)
+                    summary.end = summary.trackEnd
+                }
                 return nil
             }
             let pts = CMSampleBufferGetPresentationTimeStamp(sample), dts = CMSampleBufferGetDecodeTimeStamp(sample)

@@ -33,7 +33,9 @@ final class VideoStabilizationTests: XCTestCase {
             let out = try await VideoEngine.inspect(result.output)
             XCTAssertEqual(out.auxiliary.count, metadata ? 2 : 0)
             XCTAssertEqual(out.video.preferredTransform, info.video.preferredTransform)
-            XCTAssertEqual(try VideoEngine.decode(asset: out.asset, track: out.video, stop: StopFlag()).count, 6)
+            let originalFrames = try VideoEngine.decode(asset: info.asset, track: info.video, stop: StopFlag()).count
+            XCTAssertGreaterThanOrEqual(originalFrames, 6) // AVFoundation may materialize the leading empty edit as a black frame.
+            XCTAssertEqual(try VideoEngine.decode(asset: out.asset, track: out.video, stop: StopFlag()).count, originalFrames)
             if let a = out.audio { XCTAssertGreaterThan(try VideoEngine.decode(asset: out.asset, track: a, stop: StopFlag()).pcmFrames, 0) }
             XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), original)
             try storage.clean(job)
@@ -77,7 +79,7 @@ final class VideoStabilizationTests: XCTestCase {
             XCTAssertThrowsError(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ids, facts: StructureDiagnostic()))
         }
         XCTAssertThrowsError(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.motion"], associations: ["inbound.unsupported"], facts: StructureDiagnostic()))
-        XCTAssertEqual(MetadataSchemaDiagnostic.names(["mdta/custom/private-name-GPS=secret"]), ["unrecognized_identifier_redacted"])
+        XCTAssertEqual(MetadataSchemaDiagnostic.names(["mdta/custom/private-name-GPS=secret", "mdta/com.apple.quicktime.camera.private-gps-123"]), ["unrecognized_identifier_redacted", "unrecognized_identifier_redacted"])
     }
     func testOnlyDocumentedPhotoNetworkRequirementOffersDownload() {
         func error(_ domain: String, _ code: Int) -> Error {

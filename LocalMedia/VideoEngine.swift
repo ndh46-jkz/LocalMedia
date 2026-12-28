@@ -82,6 +82,17 @@ enum VideoEngine {
     static func trackRole(_ type: AVMediaType) -> String {
         switch type { case .video: "video"; case .audio: "audio"; case .metadata: "metadata"; case .timecode: "timecode"; case .text: "text"; case .subtitle: "subtitle"; case .closedCaption: "closedCaption"; default: "unknown" }
     }
+    static func associationRole(_ type: AVAssetTrack.AssociationType) -> String {
+        switch type {
+        case .metadataReferent: "metadataReferent"
+        case .chapterList: "chapterList"
+        case .timecode: "timecode"
+        case .audioFallback: "audioFallback"
+        case .selectionFollower: "selectionFollower"
+        case .forcedSubtitlesOnly: "forcedSubtitlesOnly"
+        default: "unknownAssociation"
+        }
+    }
     static func inspect(_ url: URL, stop: StopFlag = StopFlag()) async throws -> VideoInfo {
         try stop.check()
         var diagnostic = StructureDiagnostic()
@@ -151,6 +162,7 @@ enum VideoEngine {
         guard videos.count == 1 else { try reject("V_MULTIPLE_VIDEO", "Có \(videos.count) track hình; chưa hỗ trợ ghép/chọn góc nhìn an toàn.") }
         guard audios.count <= 1 else { try reject("V_MULTIPLE_AUDIO", "Có \(audios.count) track tiếng; không tự bỏ hoặc trộn luồng âm thanh.") }
         var auxiliary = [AuxiliaryTrack]()
+        var schemas = [Int: [String]]()
         for (index, track) in tracks.enumerated() where track.mediaType != .video && track.mediaType != .audio {
             let identifiers = track.formatDescriptions.flatMap { value -> [String] in
                 let format = value as! CMFormatDescription
@@ -162,7 +174,7 @@ enum VideoEngine {
                 let targets: [AVAssetTrack]
                 do { targets = try await track.loadAssociatedTracks(ofType: type) }
                 catch { throw ImportDiagnostics.issue("V_ASSOCIATION_LOAD", stage: "asset.load_associations", reason: "Không đọc được association của track phụ.", error: error, facts: diagnostic) }
-                for target in targets { associations.append((type == .metadataReferent ? "metadataReferent" : "unsupported") + "." + trackRole(target.mediaType)) }
+                for target in targets { associations.append(associationRole(type) + "." + trackRole(target.mediaType)) }
             }
             // Inbound dependencies matter too; do not drop a chapter/rendering dependency.
             for other in tracks where other.trackID != track.trackID {
@@ -170,15 +182,23 @@ enum VideoEngine {
                     let targets: [AVAssetTrack]
                     do { targets = try await other.loadAssociatedTracks(ofType: type) }
                     catch { throw ImportDiagnostics.issue("V_ASSOCIATION_LOAD", stage: "asset.load_associations", reason: "Không đọc được dependency tới track phụ.", error: error, facts: diagnostic) }
-                    if targets.contains(where: { $0.trackID == track.trackID }) { associations.append("inbound.unsupported") }
+                    if targets.contains(where: { $0.trackID == track.trackID }) { associations.append("inbound." + associationRole(type) + "." + trackRole(other.mediaType)) }
                 }
             }
             diagnostic.tracks[index].identifiers = MetadataSchemaDiagnostic.names(identifiers)
             diagnostic.tracks[index].associations = associations
-            let classified = try TrackPolicy.auxiliary(index: index, type: track.mediaType.rawValue,
-                codecs: diagnostic.tracks[index].codecs, identifiers: identifiers, associations: associations, facts: diagnostic)
-            diagnostic.tracks[index].classification = classified.preserve ? "preserve_essential_metadata" : "omit_capture_annotation"
-            auxiliary.append(classified)
+            schemas[index] = identifiers
+        }
+        for (index, track) in tracks.enumerated() where track.mediaType != .video && track.mediaType != .audio {
+            do {
+                let classified = try TrackPolicy.auxiliary(index: index, type: track.mediaType.rawValue,
+                    codecs: diagnostic.tracks[index].codecs, identifiers: schemas[index] ?? [], associations: diagnostic.tracks[index].associations, facts: diagnostic)
+                diagnostic.tracks[index].classification = classified.preserve ? "preserve_essential_metadata" : "omit_capture_annotation"
+                auxiliary.append(classified)
+            } catch let issue as CompatibilityIssue {
+                diagnostic.tracks[index].classification = "blocked." + issue.code
+                throw CompatibilityIssue(code: issue.code, reason: issue.reason, facts: diagnostic)
+            }
         }
         diagnostic.notes = auxiliary.map { ($0.preserve ? "preserve_identified_" : "omit_identified_") + $0.role.rawValue }
         let v = videos[0], a = audios.first
@@ -354,7 +374,12 @@ enum VideoEngine {
                 catch { continuation.resume(throwing: error) }
             }
         }
-        let outputInfo = try await inspect(partial, stop: stop)
+        let outputInfo: VideoInfo
+        do { outputInfo = try await inspect(partial, stop: stop) }
+        catch let issue as CompatibilityIssue {
+            var facts = issue.facts; facts.notes.append("inspection.output")
+            throw CompatibilityIssue(code: issue.code, reason: issue.reason, facts: facts)
+        }
         guard NSDictionary(dictionary: outputInfo.colors).isEqual(NSDictionary(dictionary: info.colors)), outputInfo.pixelFormat == info.pixelFormat else {
             throw CompatibilityIssue(code: "V_OUTPUT_COLOR", reason: "Đầu ra đổi nhãn màu hoặc range; validator chặn xuất.", facts: outputInfo.diagnostic)
         }
