@@ -9,6 +9,9 @@ xcodebuild -project LocalMedia.xcodeproj -scheme LocalMedia \
   build
 app='build/DerivedData/Build/Products/Release-iphoneos/LocalMedia.app'
 test -d "$app"
+lipo -archs "$app/LocalMedia" | grep -qw arm64
+test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" = '16.0'
+plutil -lint "$app/Info.plist"
 if codesign -dv "$app" 2>/dev/null; then
   echo 'Expected an unsigned app.' >&2
   exit 1

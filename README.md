@@ -1,29 +1,25 @@
-# LocalMedia
+# LocalMedia — P1 in progress
 
-Isolated iOS development scaffold. P1 is **not started** and requires both the Master Decision and Master Task before implementation.
+Offline SwiftUI compressor for iOS 16+, provisional identity `org.example.localmedia`.
+Native AVFoundation / ImageIO / PhotoKit; no dependencies or FFmpeg. Never deletes,
+changes or replaces a source. Only new copies are exported.
 
-- Swift + SwiftUI; iOS deployment target **16.0**.
-- Preferred and CI-pinned toolchain: **Xcode 16.4**, **Swift compiler 6.1.2**, **iOS SDK 18.5**.
-- Swift language mode is `6.0` (the Xcode setting for Swift 6, distinct from the compiler patch version).
-- No third-party runtime or build dependencies; no FFmpeg.
-- MiniCC environments, repositories, and workflows must not be used or modified.
+Choose a confirmed local file or an authorized local Photos asset, inspect the plan,
+encode, review A/B and embedded metadata, acknowledge warnings, then save a new copy.
+One staged item at a time. Photos may sync via OS iCloud settings. Provider residency
+cannot be guaranteed; use On My iPhone and airplane mode for strict local testing.
+LiveContainer has shared permissions and no guest sandbox isolation; independent
+SideStore installation is recommended for private media.
 
-## Build
+Supported path: opaque single RGB SDR 8-bit JPEG/HEIC (30 MP limit); MOV/MP4
+H.264/HEVC Main 8-bit explicitly tagged Rec.709, one video and optional mono/stereo
+AAC passthrough, simple edit timeline. Preserve original dimensions, timestamps and
+orientation; no silent HDR conversion or audio removal. Unknown/complex inputs skip.
+All presets are lossy, Balanced is default; constants await device calibration.
+Metadata warnings require acknowledgment; proprietary fields remain unverified.
 
-On a Mac with Xcode 16.4:
-
-```sh
-DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer bash scripts/build-unsigned.sh
-```
-
-Open `LocalMedia.xcodeproj` and select the shared `LocalMedia` scheme for local Xcode development. The initial app only displays its name to allow build validation. Bundle identifier `com.localmedia.app` is provisional for setup.
-
-## GitHub Actions
-
-`.github/workflows/ios-unsigned.yml` builds on `macos-15` for pushes and pull requests to `main`, plus manual dispatch. It verifies the exact toolchain and fails explicitly if unavailable; it does not install a replacement. No signing secrets or certificates are needed.
-
-The artifact contains `LocalMedia-unsigned.ipa` and its SHA-256 checksum. This unsigned package needs appropriate signing and provisioning before installation on a physical device; it is not an App Store distribution package.
-
-## Setup status
-
-The current Cloud workspace is Linux and has no Xcode/iOS SDK. Build validation must occur in GitHub Actions or on a Mac. Repository creation was blocked by the current GitHub integration's `createRepository` permission. Until a private remote is created and this scaffold is pushed, CI has not run and no IPA has been produced.
+Build: Xcode 16.4 / Swift 6.1.2 / SDK 18.5. Open LocalMedia.xcodeproj, shared scheme.
+`bash scripts/build-unsigned.sh` creates `build/LocalMedia-unsigned.ipa` plus SHA-256.
+GitHub Actions runs simulator XCTest then packages unsigned arm64 IPA. A signed,
+provisioned copy is required for independent physical-device installation.
+No hardware acceptance or completed P1 claim until real checks pass. See P1_HANDOFF.md.

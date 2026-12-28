@@ -1,0 +1,111 @@
+import XCTest
+import ImageIO
+import UniformTypeIdentifiers
+import CoreGraphics
+@preconcurrency import AVFoundation
+@testable import LocalMedia
+
+final class LocalMediaTests: XCTestCase {
+    func testPlannerMonotonicAndBounds() throws {
+        let f = VideoFacts(width: 3840, height: 2160, fps: 60, duration: 10, bitrate: 80_000_000, audioRate: 128000)
+        let plans = try Preset.allCases.map { try Planner.video(f, preset: $0, hint: .auto) }
+        XCTAssertEqual(plans.map(\.bitrate), plans.map(\.bitrate).sorted(by: >))
+        XCTAssertTrue(plans.allSatisfy { $0.estimatedBytes > Int64(128000 * 10 / 8) && $0.bitrate < 80_000_000 })
+        let text = try Planner.video(f, preset: .balanced, hint: .text)
+        XCTAssertGreaterThan(text.bitrate, plans[1].bitrate)
+        XCTAssertThrowsError(try Planner.video(VideoFacts(width: 0, height: 1, fps: .nan, duration: 0, bitrate: 0, audioRate: 0), preset: .balanced, hint: .auto))
+    }
+    func testSavingsAndBudgetOverflow() throws {
+        XCTAssertFalse(Planner.hasSavings(source: 100, output: 99))
+        XCTAssertFalse(Planner.hasSavings(source: 100000, output: 110000))
+        XCTAssertTrue(Planner.hasSavings(source: 100000, output: 90000))
+        XCTAssertThrowsError(try Planner.diskRequired(stage: .max, output: .max, destinationCopy: true))
+        XCTAssertEqual(try Planner.diskRequired(stage: 100, output: 200, destinationCopy: true), 500 + 64 * 1024 * 1024)
+    }
+    func testMetadataMismatchIsNotMissingOrTransformed() {
+        let fields = MetadataDiff.compare(["GPS.LatitudeRef": "S", "date": "2026:12:28 +07:00"], ["GPS.LatitudeRef": "N"])
+        XCTAssertEqual(fields.filter { $0.state == .unsupported }.count, 2)
+        XCTAssertEqual(MetadataDiff.compare(["date": "2026:12:28 +07:00"], ["date": "2026:12:28 +07:00"]).first?.state, .preserved)
+    }
+    func testOwnedCleanupAndCancellation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = try JobStorage(root: root)
+        let dir = try storage.make()
+        XCTAssertThrowsError(try storage.clean(root))
+        let symlink = root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: dir)
+        XCTAssertFalse(storage.isOwnedPath(symlink))
+        XCTAssertThrowsError(try storage.clean(symlink))
+        let flag = StopFlag(); flag.cancel()
+        XCTAssertThrowsError(try flag.check())
+        try storage.state(dir, "exporting")
+        XCTAssertTrue(storage.recover()?.contains("may have committed") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+    }
+    func testExclusiveCopyNeverOverwrites() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source"), target = root.appendingPathComponent("target")
+        try Data("source".utf8).write(to: source); try Data("existing".utf8).write(to: target)
+        XCTAssertThrowsError(try JobStorage.copy(source, to: target, stop: StopFlag()))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "existing")
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "source")
+    }
+    func testJPEGOrientationAndDateRoundTripSourceImmutable() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = try JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for orientation in [1, 6, 8] {
+            let dir = try storage.make(), src = dir.appendingPathComponent("source.jpg")
+            let ctx = CGContext(data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
+            let dst = CGImageDestinationCreateWithURL(src as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+            CGImageDestinationAddImage(dst, ctx.makeImage()!, [kCGImagePropertyOrientation: orientation, kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:12:28 10:00:00", "OffsetTimeOriginal": "+07:00"], kCGImageDestinationLossyCompressionQuality: 0.99] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(dst))
+            let before = try JobStorage.hash(src, stop: StopFlag())
+            let result = try ImageEngine.run(source: src, dir: dir, preset: .balanced, stop: StopFlag())
+            XCTAssertEqual(try JobStorage.hash(src, stop: StopFlag()), before)
+            XCTAssertGreaterThan(result.outputBytes, 0)
+            XCTAssertEqual(try ImageEngine.inspect(result.output).properties["Orientation"] as? Int ?? 1, orientation)
+            XCTAssertTrue(result.fields.contains { $0.key.contains("DateTimeOriginal") && $0.state == .preserved })
+            try storage.clean(dir)
+        }
+    }
+    func testTruncatedImageRejected() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data([0xff, 0xd8, 0xff]).write(to: url)
+        XCTAssertThrowsError(try ImageEngine.inspect(url))
+    }
+    func testSilentVideoEncodeAndFullDecode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = try JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try storage.make(), source = dir.appendingPathComponent("source.mov")
+        let writer = try AVAssetWriter(outputURL: source, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 480,
+            AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB, kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 480])
+        writer.add(input); XCTAssertTrue(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+        for index in 0..<12 {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 10_000_000) }
+            var pixel: CVPixelBuffer?
+            XCTAssertEqual(CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &pixel), kCVReturnSuccess)
+            CVPixelBufferLockBaseAddress(pixel!, [])
+            memset(CVPixelBufferGetBaseAddress(pixel!), Int32(index * 12), CVPixelBufferGetDataSize(pixel!))
+            CVPixelBufferUnlockBaseAddress(pixel!, [])
+            XCTAssertTrue(adaptor.append(pixel!, withPresentationTime: CMTime(value: Int64(index), timescale: 30)))
+        }
+        input.markAsFinished(); await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+        let info = try VideoEngine.inspect(source)
+        let plan = try Planner.video(info.facts, preset: .balanced, hint: .auto)
+        let before = try JobStorage.hash(source, stop: StopFlag())
+        let result = try VideoEngine.run(source: source, dir: dir, info: info, plan: plan, stop: StopFlag())
+        XCTAssertTrue(result.isVideo)
+        XCTAssertGreaterThan(result.outputBytes, 0)
+        XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), before)
+    }
+}

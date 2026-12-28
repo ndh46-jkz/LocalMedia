@@ -1,0 +1,80 @@
+import Foundation
+
+enum Preset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case preserve = "Preserve", balanced = "Balanced", compact = "Compact", extreme = "Extreme"
+    var id: String { rawValue }
+    var quality: Double { switch self { case .preserve: 0.92; case .balanced: 0.82; case .compact: 0.65; case .extreme: 0.45 } }
+    var bpp: Double { switch self { case .preserve: 0.14; case .balanced: 0.10; case .compact: 0.065; case .extreme: 0.04 } }
+}
+enum ContentHint: String, CaseIterable, Identifiable, Sendable {
+    case auto = "Auto", text = "Screen / text", motion = "Camera / motion"
+    var id: String { rawValue }
+}
+struct VideoFacts: Sendable {
+    let width: Int, height: Int
+    let fps: Double, duration: Double, bitrate: Double, audioRate: Double
+}
+struct Plan: Sendable {
+    let bitrate: Int
+    let estimatedBytes: Int64
+    let explanation: String
+}
+enum MediaFailure: LocalizedError {
+    case unsupported(String), invalid(String), disk, cancelled
+    var errorDescription: String? {
+        switch self {
+        case .unsupported(let s): "Unsupported: \(s)"
+        case .invalid(let s): s
+        case .disk: "Insufficient local disk space. Source is unchanged."
+        case .cancelled: "Interrupted. Source is unchanged."
+        }
+    }
+}
+enum Planner {
+    static func video(_ f: VideoFacts, preset: Preset, hint: ContentHint) throws -> Plan {
+        guard f.width > 0, f.height > 0, f.width <= 4096, f.height <= 4096,
+              f.duration.isFinite, f.duration > 0, f.duration < 86400,
+              f.fps.isFinite, f.fps > 0, f.fps <= 120,
+              f.bitrate.isFinite, f.bitrate > 0, f.audioRate.isFinite, f.audioRate >= 0 else {
+            throw MediaFailure.unsupported("Invalid or unknown stream statistics")
+        }
+        let pixels = Double(f.width) * Double(f.height)
+        let factor = hint == .text ? 1.35 : (hint == .motion ? 1.2 : 1)
+        let ceiling = max(250_000, pixels * f.fps * preset.bpp * factor)
+        let rate = max(100_000, min(ceiling, f.bitrate * 0.95))
+        let bytes = (rate + f.audioRate) * f.duration / 8 * 1.04 + 65536
+        guard bytes < Double(Int64.max), bytes.isFinite else { throw MediaFailure.unsupported("Size overflow") }
+        return Plan(bitrate: Int(rate), estimatedBytes: Int64(bytes), explanation: "HEVC, original resolution and VFR timestamps; audio retained. Size is an uncalibrated estimate, not a promise.")
+    }
+    static func hasSavings(source: Int64, output: Int64) -> Bool {
+        source > 0 && output > 0 && output < source && source - output >= max(4096, Int64(Double(source) * 0.05))
+    }
+    static func diskRequired(stage: Int64, output: Int64, destinationCopy: Bool) throws -> Int64 {
+        guard stage >= 0, output >= 0 else { throw MediaFailure.disk }
+        let (copy, a) = output.multipliedReportingOverflow(by: destinationCopy ? 2 : 1)
+        let (total, b) = stage.addingReportingOverflow(copy)
+        let (safe, c) = total.addingReportingOverflow(64 * 1024 * 1024)
+        guard !a, !b, !c else { throw MediaFailure.disk }
+        return safe
+    }
+}
+enum FieldState: String, Sendable { case preserved, transformed, unsupported, missing, unverified }
+struct MetadataField: Identifiable, Sendable {
+    var id: String { key }
+    let key: String, source: String, target: String, state: FieldState
+}
+enum MetadataDiff {
+    static func compare(_ source: [String: String], _ target: [String: String]) -> [MetadataField] {
+        Set(source.keys).union(target.keys).sorted().map { key in
+            let a = source[key], b = target[key]
+            return MetadataField(key: key, source: a ?? "Absent", target: b ?? "Absent",
+                state: a == nil ? .missing : (a == b ? .preserved : .unsupported))
+        }
+    }
+}
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    func cancel() { lock.lock(); stopped = true; lock.unlock() }
+    func check() throws { lock.lock(); let value = stopped; lock.unlock(); if value { throw MediaFailure.cancelled } }
+}

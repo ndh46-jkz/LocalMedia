@@ -1,0 +1,210 @@
+@preconcurrency import AVFoundation
+import Foundation
+import CoreVideo
+import AudioToolbox
+
+struct VideoInfo {
+    let asset: AVURLAsset, video: AVAssetTrack, audio: AVAssetTrack?
+    let facts: VideoFacts
+    let colors: [String: Any]
+    let fileType: AVFileType
+    let metadata: [AVMetadataItem]
+}
+final class Pump: @unchecked Sendable {
+    let input: AVAssetWriterInput, output: AVAssetReaderTrackOutput
+    let stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter
+    let group: DispatchGroup
+    var ended = false
+    init(input: AVAssetWriterInput, output: AVAssetReaderTrackOutput, stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter, group: DispatchGroup) {
+        self.input = input; self.output = output; self.stop = stop; self.reader = reader; self.writer = writer; self.group = group
+    }
+    func start(index: Int) {
+        group.enter()
+        input.requestMediaDataWhenReady(on: DispatchQueue(label: "LocalMedia.pump.\(index)")) { [self] in
+            guard !ended else { return }
+            func end() { ended = true; input.markAsFinished(); group.leave() }
+            do {
+                while input.isReadyForMoreMediaData {
+                    try stop.check()
+                    guard writer.status == .writing else { end(); return }
+                    let appended: Bool? = autoreleasepool {
+                        guard let sample = output.copyNextSampleBuffer() else { return nil }
+                        return input.append(sample)
+                    }
+                    guard let appended else { end(); return }
+                    guard appended else { reader.cancelReading(); end(); return }
+                }
+            } catch { reader.cancelReading(); writer.cancelWriting(); end() }
+        }
+    }
+}
+enum VideoEngine {
+    static func inspect(_ url: URL) throws -> VideoInfo {
+        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
+        let header = try handle.read(upToCount: 4096) ?? Data()
+        guard header.count >= 12, String(data: header[4..<8], encoding: .ascii) == "ftyp" else { throw MediaFailure.unsupported("Not a self-contained MOV/MP4 container") }
+        let brand = String(data: header[8..<12], encoding: .ascii) ?? ""
+        guard ["qt  ", "isom", "iso2", "mp41", "mp42", "M4V ", "avc1"].contains(brand) else { throw MediaFailure.unsupported("Unknown container brand") }
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let tracks = asset.tracks
+        let videos = tracks.filter { $0.mediaType == .video }, audios = tracks.filter { $0.mediaType == .audio }
+        guard !asset.hasProtectedContent, videos.count == 1, audios.count <= 1, tracks.count == videos.count + audios.count else { throw MediaFailure.unsupported("Encrypted, missing, multiple or auxiliary tracks") }
+        let v = videos[0], a = audios.first
+        guard let format = v.formatDescriptions.first as? CMFormatDescription else { throw MediaFailure.unsupported("Missing video format") }
+        let codec = CMFormatDescriptionGetMediaSubType(format)
+        guard codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC else { throw MediaFailure.unsupported("Video codec must be H.264 or HEVC") }
+        let extensions = CMFormatDescriptionGetExtensions(format) as NSDictionary
+        let atoms = extensions["SampleDescriptionExtensionAtoms"] as? [String: Data] ?? [:]
+        if codec == kCMVideoCodecType_HEVC {
+            guard let config = atoms["hvcC"], config.count > 18, config[1] & 31 == 1, config[17] & 7 == 0, config[18] & 7 == 0 else { throw MediaFailure.unsupported("HEVC must be Main 8-bit, not HDR/Main10/spatial") }
+        } else {
+            guard let config = atoms["avcC"], config.count > 3, [66, 77, 100].contains(Int(config[1])) else { throw MediaFailure.unsupported("Unverified H.264 profile") }
+        }
+        let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String
+        let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String
+        let matrix = extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String
+        guard primaries == kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String,
+              transfer == kCMFormatDescriptionTransferFunction_ITU_R_709_2 as String,
+              matrix == kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2 as String else { throw MediaFailure.unsupported("Only explicitly tagged SDR Rec.709 video is verified; HDR/unknown color skipped") }
+        if let aperture = extensions[kCMFormatDescriptionExtension_CleanAperture] as? [String: Any] {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+            guard (aperture["Width"] as? NSNumber)?.int32Value == dimensions.width,
+                  (aperture["Height"] as? NSNumber)?.int32Value == dimensions.height,
+                  (aperture["HorizontalOffset"] as? NSNumber)?.doubleValue == 0,
+                  (aperture["VerticalOffset"] as? NSNumber)?.doubleValue == 0 else { throw MediaFailure.unsupported("Non-default aperture") }
+        }
+        if let aspect = extensions[kCMFormatDescriptionExtension_PixelAspectRatio] as? [String: Any] {
+            guard let h = aspect["HorizontalSpacing"] as? NSNumber, let v = aspect["VerticalSpacing"] as? NSNumber,
+                  h == v else { throw MediaFailure.unsupported("Non-square pixels") }
+        }
+        let size = v.naturalSize, t = v.preferredTransform
+        let normal = abs(t.a * t.d - t.b * t.c)
+        guard abs(normal - 1) < 0.001,
+              [t.a, t.b, t.c, t.d].allSatisfy({ abs($0.rounded() - $0) < 0.001 }),
+              Int(size.width) % 2 == 0, Int(size.height) % 2 == 0 else { throw MediaFailure.unsupported("Unsupported geometry or transform") }
+        for track in tracks {
+            guard track.segments.count == 1, let segment = track.segments.first, !segment.isEmpty,
+                  abs(segment.timeMapping.source.duration.seconds - segment.timeMapping.target.duration.seconds) < 0.0001 else { throw MediaFailure.unsupported("Complex edit timeline") }
+        }
+        if let a {
+            guard let af = a.formatDescriptions.first as? CMAudioFormatDescription,
+                  let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(af)?.pointee,
+                  asbd.mFormatID == kAudioFormatMPEG4AAC, (1...2).contains(asbd.mChannelsPerFrame) else { throw MediaFailure.unsupported("Only mono/stereo AAC passthrough is supported") }
+        }
+        let f = VideoFacts(width: Int(size.width), height: Int(size.height), fps: Double(v.nominalFrameRate), duration: asset.duration.seconds, bitrate: Double(v.estimatedDataRate), audioRate: Double(a?.estimatedDataRate ?? 0))
+        _ = try Planner.video(f, preset: .balanced, hint: .auto)
+        return VideoInfo(asset: asset, video: v, audio: a, facts: f,
+            colors: [AVVideoColorPrimariesKey: primaries!, AVVideoTransferFunctionKey: transfer!, AVVideoYCbCrMatrixKey: matrix!],
+            fileType: brand == "qt  " ? .mov : .mp4, metadata: asset.metadata)
+    }
+    static func metadata(_ items: [AVMetadataItem]) -> [String: String] {
+        var result = [String: String]()
+        for (i, item) in items.enumerated() {
+            let key = "\(item.identifier?.rawValue ?? String(describing: item.key)).\(item.extendedLanguageTag ?? "und").\(i)"
+            result[key] = String(describing: item.value)
+        }
+        return result
+    }
+    static func run(source: URL, dir: URL, info: VideoInfo, plan: Plan, stop: StopFlag) throws -> MediaResult {
+        try stop.check()
+        let sourceBytes = try JobStorage.size(source)
+        try JobStorage.budget(at: dir, bytes: try Planner.diskRequired(stage: 0, output: max(sourceBytes, plan.estimatedBytes), destinationCopy: true))
+        let partial = dir.appendingPathComponent("output.partial.\(info.fileType == .mov ? "mov" : "mp4")")
+        let reader = try AVAssetReader(asset: info.asset), writer = try AVAssetWriter(outputURL: partial, fileType: info.fileType)
+        writer.metadata = info.metadata
+        let videoOutput = AVAssetReaderTrackOutput(track: info.video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+        videoOutput.alwaysCopiesSampleData = false
+        let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: info.facts.width, AVVideoHeightKey: info.facts.height,
+            AVVideoColorPropertiesKey: info.colors,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: true]]
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw MediaFailure.unsupported("HEVC encoder/settings unavailable") }
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        videoInput.transform = info.video.preferredTransform; videoInput.metadata = info.video.metadata
+        guard reader.canAdd(videoOutput), writer.canAdd(videoInput) else { throw MediaFailure.unsupported("Video reader/writer configuration") }
+        reader.add(videoOutput); writer.add(videoInput)
+        let group = DispatchGroup()
+        var pumps = [Pump(input: videoInput, output: videoOutput, stop: stop, reader: reader, writer: writer, group: group)]
+        if let audio = info.audio {
+            let out = AVAssetReaderTrackOutput(track: audio, outputSettings: nil)
+            let hint = audio.formatDescriptions.first as! CMAudioFormatDescription
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: hint)
+            input.metadata = audio.metadata
+            guard reader.canAdd(out), writer.canAdd(input) else { throw MediaFailure.unsupported("AAC passthrough not supported in this container") }
+            reader.add(out); writer.add(input)
+            pumps.append(Pump(input: input, output: out, stop: stop, reader: reader, writer: writer, group: group))
+        }
+        guard writer.startWriting(), reader.startReading() else { throw MediaFailure.invalid("Reader/writer could not start") }
+        // One common source origin; preserve track offsets and all original PTS.
+        writer.startSession(atSourceTime: .zero)
+        for (i, pump) in pumps.enumerated() { pump.start(index: i) }
+        do {
+            let deadline = Date().addingTimeInterval(max(120, info.facts.duration * 20))
+            while group.wait(timeout: .now() + 0.1) == .timedOut {
+                try stop.check()
+                try JobStorage.budget(at: dir, bytes: 32 * 1024 * 1024)
+                guard Date() < deadline, writer.status == .writing, reader.status != .failed else { throw MediaFailure.invalid("Encode failed or timed out") }
+            }
+            try stop.check()
+            guard reader.status == .completed else { throw MediaFailure.invalid("Reader did not complete") }
+            let finished = DispatchSemaphore(value: 0)
+            writer.finishWriting { finished.signal() }
+            while finished.wait(timeout: .now() + 0.1) == .timedOut { try stop.check() }
+            guard writer.status == .completed else { throw MediaFailure.invalid("Writer did not complete") }
+        } catch {
+            reader.cancelReading(); writer.cancelWriting()
+            // Drain callbacks before job-owned cleanup.
+            _ = group.wait(timeout: .now() + 5)
+            throw error
+        }
+        let outputInfo = try inspect(partial)
+        guard outputInfo.facts.width == info.facts.width, outputInfo.facts.height == info.facts.height,
+              outputInfo.video.preferredTransform == info.video.preferredTransform,
+              (outputInfo.audio != nil) == (info.audio != nil) else { throw MediaFailure.invalid("Output geometry/orientation/track mismatch") }
+        for (a, b) in zip([info.video, info.audio].compactMap { $0 }, [outputInfo.video, outputInfo.audio].compactMap { $0 }) {
+            let original = try decode(asset: info.asset, track: a, stop: stop)
+            let output = try decode(asset: outputInfo.asset, track: b, stop: stop)
+            let tolerance = max(original.packet, output.packet, a.mediaType == .audio ? 2048.0 / 44100 : 1.0 / max(info.facts.fps, 1))
+            guard abs(original.first - output.first) <= tolerance,
+                  abs(original.end - output.end) <= tolerance,
+                  a.mediaType != .video || original.count == output.count else { throw MediaFailure.invalid("Full decode timeline or sample-count validation failed") }
+        }
+        var fields = MetadataDiff.compare(metadata(info.metadata), metadata(outputInfo.metadata))
+        fields += MetadataDiff.compare(metadata(info.video.metadata), metadata(outputInfo.video.metadata)).map { MetadataField(key: "video.\($0.key)", source: $0.source, target: $0.target, state: $0.state) }
+        if let a = info.audio, let b = outputInfo.audio { fields += MetadataDiff.compare(metadata(a.metadata), metadata(b.metadata)).map { MetadataField(key: "audio.\($0.key)", source: $0.source, target: $0.target, state: $0.state) } }
+        let ready = dir.appendingPathComponent("ready.\(partial.pathExtension)")
+        try FileManager.default.moveItem(at: partial, to: ready)
+        return MediaResult(source: source, output: ready, sourceBytes: sourceBytes, outputBytes: try JobStorage.size(ready), fields: fields,
+            warning: "Container/track metadata readback is limited to AVFoundation-visible fields. Unknown atoms, internal gaps and A/V marker equivalence need further fixture/device validation. Decode is not a visual-quality guarantee.", isVideo: true)
+    }
+    struct Timeline { var first = Double.infinity, end = -Double.infinity, packet = 0.0; var count = 0 }
+    static func decode(asset: AVAsset, track: AVAssetTrack, stop: StopFlag) throws -> Timeline {
+        let reader = try AVAssetReader(asset: asset)
+        let settings: [String: Any] = track.mediaType == .video ? [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] : [AVFormatIDKey: kAudioFormatLinearPCM]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw MediaFailure.invalid("Full decode unavailable") }
+        reader.add(output)
+        guard reader.startReading() else { throw MediaFailure.invalid("Full decode start failed") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var timeline = Timeline()
+        while true {
+            try stop.check()
+            let found: Bool = try autoreleasepool {
+                guard let sample = output.copyNextSampleBuffer() else { return false }
+                let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                let duration = CMSampleBufferGetDuration(sample).seconds
+                guard CMSampleBufferDataIsReady(sample), time.isFinite, duration.isFinite, duration >= 0,
+                      track.mediaType != .video || CMSampleBufferGetImageBuffer(sample) != nil else { throw MediaFailure.invalid("Invalid decoded sample") }
+                timeline.first = min(timeline.first, time)
+                timeline.end = max(timeline.end, time + duration)
+                timeline.packet = max(timeline.packet, duration)
+                timeline.count += 1
+                return true
+            }
+            if !found { break }
+        }
+        guard reader.status == .completed, timeline.count > 0 else { throw MediaFailure.invalid("Full streaming decode incomplete") }
+        return timeline
+    }
+}
