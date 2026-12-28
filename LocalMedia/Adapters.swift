@@ -162,16 +162,18 @@ enum PhotosAdapter {
         return true
     }
     static func deleteSources(_ copies: [VerifiedPhotoCopy]) async throws {
+        let submission = PhotoCompletion()
         try await PHPhotoLibrary.shared().performChanges {
             var sources = [PHAsset]()
             for copy in copies {
                 guard let source = PHAsset.fetchAssets(withLocalIdentifiers: [copy.sourceID], options: nil).firstObject,
                       let destination = PHAsset.fetchAssets(withLocalIdentifiers: [copy.destinationID], options: nil).firstObject,
-                      source.modificationDate == copy.sourceModified, destination.modificationDate == copy.destinationModified else { return }
+                      source.modificationDate == copy.sourceModified, destination.modificationDate == copy.destinationModified else { submission.error = MediaFailure.invalid("Nguồn hoặc bản nén đã đổi quyền/nội dung; không gửi yêu cầu xóa."); return }
                 sources.append(source)
             }
             PHAssetChangeRequest.deleteAssets(sources as NSArray) // iOS owns confirmation/authorization. Never touch Recently Deleted.
         }
+        if let error = submission.error { throw error }
         guard PHAsset.fetchAssets(withLocalIdentifiers: copies.map(\.sourceID), options: nil).count == 0,
               PHAsset.fetchAssets(withLocalIdentifiers: copies.map(\.destinationID), options: nil).count == copies.count else {
             throw MediaFailure.invalid("Chưa xác nhận thay thế trong Ảnh; không tự thử xóa lại.")
