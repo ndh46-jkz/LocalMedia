@@ -1,11 +1,12 @@
 # LocalMedia — P1 device-test build
 
-Offline SwiftUI compressor for iOS 16+, provisional identity `org.example.localmedia`.
+On-device SwiftUI compressor for iOS 16+, provisional identity `org.example.localmedia`.
 Native AVFoundation / ImageIO / PhotoKit; no dependencies or FFmpeg. Never deletes,
 changes or replaces a source. Only new copies are exported.
 
-Choose a confirmed local file or an authorized local Photos asset, inspect the plan,
+Choose a confirmed local file or an authorized Photos asset, inspect the plan,
 encode, review A/B and embedded metadata, acknowledge essential-metadata or no-savings warnings when needed, then save a new copy.
+Read Photos originals locally first; an explicitly confirmed download is available only when PhotoKit reports network access required. Wi-Fi-only route guarding, download progress and cancellation are available. See [MASTER_POLICY_AMENDMENT.md](MASTER_POLICY_AMENDMENT.md) for the exact policy and PhotoKit cellular limitation.
 Queue up to 20 lightweight selections; one staged item at a time. Photos may sync via OS iCloud settings. Provider residency
 cannot be guaranteed; use On My iPhone and airplane mode for strict local testing.
 LiveContainer has shared permissions and no guest sandbox isolation; independent
@@ -24,9 +25,9 @@ GitHub Actions packages unsigned arm64 IPA and runs simulator XCTest. A signed,
 provisioned copy is required for independent physical-device installation.
 Native app build and 38 simulator tests passed at the compatibility checkpoint recorded in
 ENGINE_COMPAT_HANDOFF.md. This does not establish physical-device acceptance. Test the IPA with
-nonprivate fixtures first, especially Photos/Files permissions, iCloud rejection,
+nonprivate fixtures first, especially Photos/Files permissions, iCloud consent/cancel/route changes,
 background/kill recovery, low disk, text quality and thermal behavior.
-See ENGINE_COMPAT_HANDOFF.md for current policy, evidence and device checks; P1_HANDOFF.md is historical.
+See VIDEO_STABILIZATION_HANDOFF.md for current work and device checks; prior handoffs are historical checkpoints.
 
 
 ## P1 compatibility update (Vietnamese P1.1 baseline)

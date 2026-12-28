@@ -25,6 +25,8 @@ struct TrackDiagnostic: Codable, Sendable {
     var identifiers: [String] = []
     var associations: [String] = []
     var classification: String?
+    var start: Double?, end: Double?, duration: Double?
+    var timescale: Int32?
 }
 struct CompatibilityIssue: LocalizedError, Sendable {
     let code: String, reason: String

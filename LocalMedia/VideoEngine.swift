@@ -21,8 +21,31 @@ final class Pump: @unchecked Sendable {
     let group: DispatchGroup
     let queue = DispatchQueue(label: "LocalMedia.pump")
     var ended = false
-    init(input: AVAssetWriterInput, output: AVAssetReaderTrackOutput, stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter, group: DispatchGroup) {
+    var failure: Error?
+    var pending: CMSampleBuffer?
+    let videoEnd: CMTime?
+    init(input: AVAssetWriterInput, output: AVAssetReaderTrackOutput, stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter, group: DispatchGroup, videoEnd: CMTime? = nil) {
+        self.videoEnd = videoEnd
         self.input = input; self.output = output; self.stop = stop; self.reader = reader; self.writer = writer; self.group = group
+    }
+    private func nextSample() throws -> CMSampleBuffer? {
+        guard let videoEnd else { return output.copyNextSampleBuffer() }
+        let current = pending ?? output.copyNextSampleBuffer()
+        guard let current else { return nil }
+        // One-frame lookahead bounds memory and makes the last VFR duration explicit.
+        let next = output.copyNextSampleBuffer()
+        pending = next
+        let pts = CMSampleBufferGetPresentationTimeStamp(current)
+        let end = next.map { CMSampleBufferGetPresentationTimeStamp($0) } ?? videoEnd
+        let duration = CMTimeSubtract(end, pts)
+        guard pts.isNumeric, duration.isNumeric, duration > .zero else {
+            throw VideoValidation.issue(side: "encode.video", check: "frame_duration", expected: "positive next-PTS/source-tail duration", actual: "invalid VFR sample interval")
+        }
+        var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+        var result: CMSampleBuffer?
+        let status = CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: current, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &result)
+        guard status == noErr, let result else { throw VideoValidation.issue(side: "encode.video", check: "sample_timing", expected: "copied decoded sample timing", actual: "OSStatus \(status)") }
+        return result
     }
     func cancelAndDrain() {
         queue.async { [self] in
@@ -41,14 +64,14 @@ final class Pump: @unchecked Sendable {
                 while input.isReadyForMoreMediaData {
                     try stop.check()
                     guard writer.status == .writing else { end(); return }
-                    let appended: Bool? = autoreleasepool {
-                        guard let sample = output.copyNextSampleBuffer() else { return nil }
+                    let appended: Bool? = try autoreleasepool {
+                        guard let sample = try nextSample() else { return nil }
                         return input.append(sample)
                     }
                     guard let appended else { end(); return }
                     guard appended else { reader.cancelReading(); end(); return }
                 }
-            } catch { reader.cancelReading(); writer.cancelWriting(); end() }
+            } catch { failure = error; reader.cancelReading(); writer.cancelWriting(); pending = nil; end() }
         }
     }
 }
@@ -113,7 +136,7 @@ enum VideoEngine {
         try stop.check()
         diagnostic.protectedContent = protected
         diagnostic.tracks = tracks.map { track in
-            TrackDiagnostic(role: trackRole(track.mediaType), codecs: track.formatDescriptions.map { fourCC(CMFormatDescriptionGetMediaSubType($0 as! CMFormatDescription)) }, segments: track.segments.count, formatCount: track.formatDescriptions.count)
+            TrackDiagnostic(role: trackRole(track.mediaType), codecs: track.formatDescriptions.map { fourCC(CMFormatDescriptionGetMediaSubType($0 as! CMFormatDescription)) }, segments: track.segments.count, formatCount: track.formatDescriptions.count, start: track.timeRange.start.seconds, end: CMTimeRangeGetEnd(track.timeRange).seconds, duration: track.timeRange.duration.seconds, timescale: track.naturalTimeScale)
         }
         do {
             guard try StagingFile.currentSize(url) == initialBytes else { throw MediaFailure.invalid("Staging size changed") }
@@ -257,7 +280,7 @@ enum VideoEngine {
         guard reader.canAdd(videoOutput), writer.canAdd(videoInput) else { throw MediaFailure.unsupported("Video reader/writer configuration") }
         reader.add(videoOutput); writer.add(videoInput)
         let group = DispatchGroup()
-        var pumps = [Pump(input: videoInput, output: videoOutput, stop: stop, reader: reader, writer: writer, group: group)]
+        var pumps = [Pump(input: videoInput, output: videoOutput, stop: stop, reader: reader, writer: writer, group: group, videoEnd: CMTimeRangeGetEnd(info.video.timeRange))]
         var audioInput: AVAssetWriterInput?
         if let audio = info.audio {
             let out = AVAssetReaderTrackOutput(track: audio, outputSettings: nil)
@@ -301,6 +324,7 @@ enum VideoEngine {
                 guard Date() < deadline, writer.status == .writing, reader.status != .failed else { throw failure("writer_progress") }
             }
             try stop.check()
+            if let error = pumps.compactMap({ $0.failure }).first { throw error }
             guard reader.status == .completed else { throw failure("encode_reader_complete") }
             // Explicitly preserve the final presentation boundary. Inferring it from nominal FPS
             // changes the tail of VFR screen recordings, especially after a long held frame.

@@ -2,6 +2,7 @@
 import Foundation
 import CoreVideo
 import AudioToolbox
+import CryptoKit
 
 /// P1 never changes geometry or cadence. Keep this contract next to the actual writer settings.
 struct VideoTransformation: Codable, Sendable {
@@ -13,6 +14,7 @@ struct VideoTransformation: Codable, Sendable {
 struct DecodedTimeline: Codable, Sendable {
     var first: Double?, end: Double?, firstDTS: Double?, lastDTS: Double?, lastPTS: Double?
     var count = 0, pcmFrames: Int64 = 0
+    var countUnit = ""
     var sampleRate: Double?, channels: UInt32?
     var timescale: Int32 = 0, trackStart = 0.0, trackEnd = 0.0, trackDuration = 0.0
     var maximumGap = 0.0, maximumFrameDuration = 0.0
@@ -52,10 +54,16 @@ enum VideoValidation {
         }
         try boundary(a.track.timeRange, b.track.timeRange, side: "comparison.video", source: a.summary, output: b.summary, plan: plan)
         if let sourceAudio = source.audio, let outputAudio = output.audio {
-            let x = try DecodeCursor.summarize(asset: source.asset, track: sourceAudio, side: "source.audio", stop: stop)
-            let y = try DecodeCursor.summarize(asset: output.asset, track: outputAudio, side: "output.audio", stop: stop)
+            let ac = try DecodeCursor(asset: source.asset, track: sourceAudio, side: "source.audio", stop: stop)
+            let bc = try DecodeCursor(asset: output.asset, track: outputAudio, side: "output.audio", stop: stop)
+            while try ac.next() != nil {}
+            while try bc.next() != nil {}
+            let x = ac.summary, y = bc.summary
             guard x.sampleRate == y.sampleRate, x.channels == y.channels, x.pcmFrames == y.pcmFrames else {
                 throw issue(side: "comparison.audio", check: "pcm_frames", expected: "\(x.pcmFrames) frames @ \(x.sampleRate ?? 0), channels \(x.channels ?? 0)", actual: "\(y.pcmFrames) frames @ \(y.sampleRate ?? 0), channels \(y.channels ?? 0)", source: x, output: y, plan: plan.transformation)
+            }
+            guard ac.pcmDigest == bc.pcmDigest else {
+                throw issue(side: "comparison.audio", check: "pcm_content", expected: "identical decoded PCM for AAC passthrough", actual: "PCM differs (content and fingerprints redacted)", source: x, output: y, plan: plan.transformation)
             }
             // One PCM frame bounds decoder trim rounding; AAC packet duration is NOT a sync tolerance.
             let tolerance = 1 / (x.sampleRate ?? 1) + quantum(sourceAudio.timeRange.start, outputAudio.timeRange.start)
@@ -115,12 +123,15 @@ final class DecodeCursor {
     let side: String, stop: StopFlag
     var summary = DecodedTimeline()
     private var previous: CMTime?
+    private var pcmHasher = SHA256()
+    var pcmDigest: Data { Data(pcmHasher.finalize()) }
     init(asset: AVAsset, track: AVAssetTrack, side: String, stop: StopFlag) throws {
         self.track = track; self.side = side; self.stop = stop
         reader = try AVAssetReader(asset: asset)
-        let settings: [String: Any] = track.mediaType == .video ? [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] : [AVFormatIDKey: kAudioFormatLinearPCM]
+        let settings: [String: Any] = track.mediaType == .video ? [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] : [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMIsFloatKey: true, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false]
         output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         output.alwaysCopiesSampleData = false
+        summary.countUnit = track.mediaType == .video ? "decoded_video_frames" : "decoded_PCM_buffers; pcmFrames counts per-channel audio frames"
         summary.trackDuration = track.timeRange.duration.seconds; summary.timescale = track.naturalTimeScale; summary.trackStart = track.timeRange.start.seconds; summary.trackEnd = CMTimeRangeGetEnd(track.timeRange).seconds
         guard reader.canAdd(output) else { throw VideoValidation.issue(side: side, check: "reader_config", expected: "full decode supported", actual: "cannot add output") }
         reader.add(output)
@@ -146,6 +157,16 @@ final class DecodeCursor {
             if track.mediaType == .audio {
                 guard let format = CMSampleBufferGetFormatDescription(sample), let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
                       asbd.mSampleRate > 0 else { throw VideoValidation.issue(side: side, check: "pcm_format", expected: "known sample rate", actual: "missing PCM format") }
+                guard let block = CMSampleBufferGetDataBuffer(sample) else { throw VideoValidation.issue(side: side, check: "pcm_data", expected: "decoded PCM block", actual: "no data") }
+                // Hash logical PCM bytes independent of how the decoder groups them into buffers.
+                let length = CMBlockBufferGetDataLength(block)
+                for offset in stride(from: 0, to: length, by: 65536) {
+                    let size = min(65536, length - offset)
+                    var bytes = Data(count: size)
+                    let status = bytes.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: offset, dataLength: size, destination: $0.baseAddress!) }
+                    guard status == noErr else { throw VideoValidation.issue(side: side, check: "pcm_read", expected: "readable decoded PCM", actual: "OSStatus \(status)") }
+                    pcmHasher.update(data: bytes)
+                }
                 let frames = CMSampleBufferGetNumSamples(sample)
                 guard frames > 0 else { throw VideoValidation.issue(side: side, check: "pcm_empty", expected: "positive PCM frames", actual: "\(frames)") }
                 summary.sampleRate = asbd.mSampleRate; summary.channels = asbd.mChannelsPerFrame

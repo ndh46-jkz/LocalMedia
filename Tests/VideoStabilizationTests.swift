@@ -25,13 +25,13 @@ final class VideoStabilizationTests: XCTestCase {
             XCTAssertEqual(info.diagnostic.loadedTrackCount, 1 + (audio ? 1 : 0) + (metadata ? 4 : 0))
             if metadata {
                 XCTAssertEqual(info.auxiliary.count, 4)
-                XCTAssertEqual(info.auxiliary.filter(\.preserve).count, 1)
+                XCTAssertEqual(info.auxiliary.filter(\.preserve).count, 2)
                 XCTAssertTrue(info.diagnostic.tracks.contains { $0.identifiers.contains("mdta/com.apple.quicktime.video-orientation") })
             }
             let plan = try Planner.video(info.facts, preset: .balanced, hint: .auto)
             let result = try await VideoEngine.run(source: staged, dir: job, info: info, plan: plan, stop: StopFlag())
             let out = try await VideoEngine.inspect(result.output)
-            XCTAssertEqual(out.auxiliary.count, metadata ? 1 : 0)
+            XCTAssertEqual(out.auxiliary.count, metadata ? 2 : 0)
             XCTAssertEqual(out.video.preferredTransform, info.video.preferredTransform)
             XCTAssertEqual(try VideoEngine.decode(asset: out.asset, track: out.video, stop: StopFlag()).count, 6)
             if let a = out.audio { XCTAssertGreaterThan(try VideoEngine.decode(asset: out.asset, track: a, stop: StopFlag()).pcmFrames, 0) }
@@ -39,7 +39,7 @@ final class VideoStabilizationTests: XCTestCase {
             try storage.clean(job)
         }
     }
-    func testShiftedOrMissingPresentationFramesRemainBlocked() async throws {
+    func testShiftedPresentationFramesRemainBlocked() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -56,6 +56,19 @@ final class VideoStabilizationTests: XCTestCase {
             XCTAssertNotNil(issue.facts.validation?.source?.timescale)
             XCTAssertFalse(issue.localizedDescription.contains(root.path))
         }
+    }
+    func testMissingPresentationFrameCannotPassFullDecode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = root.appendingPathComponent("source.mov"), b = root.appendingPathComponent("missing.mov")
+        try await StabilizationFixture.make(a, codec: .h264, audio: false, metadata: false, portrait: false)
+        try await StabilizationFixture.make(b, codec: .h264, audio: false, metadata: false, portrait: false, dropLast: true)
+        let source = try await VideoEngine.inspect(a), target = try await VideoEngine.inspect(b)
+        do {
+            try VideoValidation.compare(source: source, output: target, plan: Planner.video(source.facts, preset: .balanced, hint: .auto), stop: StopFlag())
+            XCTFail("A missing presentation frame must fail")
+        } catch let issue as CompatibilityIssue { XCTAssertEqual(issue.facts.validation?.check, "frame_count") }
     }
     func testMeBXIsNotBlanketAllowAndEssentialOrientationIsPreserved() throws {
         XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.video-orientation"], associations: ["metadataReferent.video"], facts: StructureDiagnostic()).preserve)
@@ -97,7 +110,7 @@ final class VideoStabilizationTests: XCTestCase {
 }
 
 enum StabilizationFixture {
-    static func make(_ url: URL, codec: AVVideoCodecType, audio: Bool, metadata: Bool, portrait: Bool, offset: Double = 0) async throws {
+    static func make(_ url: URL, codec: AVVideoCodecType, audio: Bool, metadata: Bool, portrait: Bool, offset: Double = 0, dropLast: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: codec, AVVideoWidthKey: 640, AVVideoHeightKey: 480,
             AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: true, AVVideoProfileLevelKey: codec == .hevc ? (kVTProfileLevel_HEVC_Main_AutoLevel as String) : AVVideoProfileLevelH264HighAutoLevel],
@@ -111,11 +124,11 @@ enum StabilizationFixture {
             let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000])
             writer.add(a); sound = a
         }
-        let ids = metadata ? ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.camera.intrinsic_matrix", "mdta/com.apple.quicktime.motion"] : []
+        let ids = metadata ? ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.camera.intrinsic_matrix", "mdta/com.apple.quicktime.location.ISO6709"] : []
         var annotations = [(AVAssetWriterInput, AVAssetWriterInputMetadataAdaptor, String)]()
         for id in ids {
             var desc: CMFormatDescription?
-            let specs: [[String: Any]] = [[kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: id, kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: kCMMetadataBaseDataType_UTF8 as String]]
+            let specs: [[String: Any]] = [[kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: id, kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: (id.hasSuffix("video-orientation") ? kCMMetadataBaseDataType_SInt16 : kCMMetadataBaseDataType_UTF8) as String]]
             guard CMMetadataFormatDescriptionCreateWithMetadataSpecifications(allocator: kCFAllocatorDefault, metadataType: kCMMetadataFormatType_Boxed, metadataSpecifications: specs as CFArray, formatDescriptionOut: &desc) == noErr else { throw MediaFailure.invalid("Fixture metadata description") }
             let m = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: desc)
             writer.add(m); m.addTrackAssociation(withTrackOf: input, type: AVAssetTrack.AssociationType.metadataReferent.rawValue)
@@ -130,14 +143,20 @@ enum StabilizationFixture {
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
         }
-        for (index, time) in [3.0, 3.0166667, 3.0666667, 3.1, 3.35, 3.5].enumerated() {
+        for (index, time) in Array([3.0, 3.0166667, 3.0666667, 3.1, 3.35, 3.5].prefix(dropLast ? 5 : 6)).enumerated() {
             try await ready(input)
             var pixel: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(nil, pixels.pixelBufferPool!, &pixel) == kCVReturnSuccess else { throw MediaFailure.invalid("Fixture pixels") }
             CVPixelBufferLockBaseAddress(pixel!, [])
             memset(CVPixelBufferGetBaseAddress(pixel!), Int32(40 + index * 12), CVPixelBufferGetDataSize(pixel!))
             CVPixelBufferUnlockBaseAddress(pixel!, [])
-            guard pixels.append(pixel!, withPresentationTime: CMTime(seconds: time + offset, preferredTimescale: 60000)) else { throw MediaFailure.invalid("Fixture append video") }
+            let points = [3.0, 3.0166667, 3.0666667, 3.1, 3.35, 3.5]
+            let tail = index + 1 < (dropLast ? 5 : 6) ? points[index + 1] : 3.8
+            var desc: CMVideoFormatDescription?, sample: CMSampleBuffer?
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixel!, formatDescriptionOut: &desc)
+            var timing = CMSampleTimingInfo(duration: CMTime(seconds: tail - time, preferredTimescale: 60000), presentationTimeStamp: CMTime(seconds: time + offset, preferredTimescale: 60000), decodeTimeStamp: .invalid)
+            CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixel!, formatDescription: desc!, sampleTiming: &timing, sampleBufferOut: &sample)
+            guard input.append(sample!) else { throw MediaFailure.invalid("Fixture append video") }
         }
         input.markAsFinished()
         if let sound {
@@ -158,7 +177,9 @@ enum StabilizationFixture {
         }
         for (m, adaptor, id) in annotations {
             try await ready(m)
-            let item = AVMutableMetadataItem(); item.identifier = AVMetadataIdentifier(rawValue: id); item.dataType = kCMMetadataBaseDataType_UTF8 as String; item.value = "fixture-annotation" as NSString
+            let item = AVMutableMetadataItem(); item.identifier = AVMetadataIdentifier(rawValue: id); item.dataType = (id.hasSuffix("video-orientation") ? kCMMetadataBaseDataType_SInt16 : kCMMetadataBaseDataType_UTF8) as String
+            if id.hasSuffix("video-orientation") { item.value = NSNumber(value: portrait ? 6 : 1) }
+            else { item.value = (id.hasSuffix("ISO6709") ? "+00.0000+000.0000/" : "fixture-annotation") as NSString }
             guard adaptor.append(AVTimedMetadataGroup(items: [item], timeRange: CMTimeRange(start: CMTime(value: 3, timescale: 1), duration: CMTime(value: 4, timescale: 5)))) else { throw MediaFailure.invalid("Fixture append metadata") }
             m.markAsFinished()
         }
