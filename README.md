@@ -27,3 +27,17 @@ P1_HANDOFF.md. This does not establish physical-device acceptance. Test the IPA 
 nonprivate fixtures first, especially Photos/Files permissions, iCloud rejection,
 background/kill recovery, low disk, text quality and thermal behavior.
 See P1_HANDOFF.md for supported limits, evidence and remaining device checks.
+
+
+## P1 compatibility update (Vietnamese P1.1 baseline)
+
+See [ENGINE_COMPAT_HANDOFF.md](ENGINE_COMPAT_HANDOFF.md) for the current fix based on
+`ui/p1.1-candidate` / `7644ad6`, redacted diagnostic codes, regression coverage and
+Tuất's CI/device checklist. This request supersedes the earlier blanket auxiliary
+track/resource and all-metadata warning policy. Recognized nonessential auxiliaries
+are reported technically, unknown/content-bearing tracks still block. Save warnings
+focus on capture date/offset, GPS, orientation/color and timeline/audio. Photos copies
+restore capture-date/location properties where available; date-added remains new.
+Image output supports Auto, Original, HEIC and JPEG; Auto prefers native HEIC. The
+original staged source is retained for preset/format retry, never the lossy output.
+Physical-device acceptance of this update is **DEVICE_PENDING**.

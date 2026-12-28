@@ -52,7 +52,7 @@ enum PhotoResourcePolicy {
         if resources.contains(where: { $0.isRaw }) { try fail("P_RAW", "Mục có tài nguyên RAW chưa được hỗ trợ.") }
         if resources.contains(where: { $0.role.contains("pairedVideo") }) { try fail("P_LIVE", "Live Photo có ảnh và video ghép cặp; chưa hỗ trợ nén độc lập an toàn.") }
         let primary = video ? "video" : "photo", current = video ? "fullSizeVideo" : "fullSizePhoto"
-        let known: Set<String> = [primary, current, "adjustmentData", "adjustmentBasePhoto", "adjustmentBaseVideo", "alternatePhoto"]
+        let known: Set<String> = Set([primary, current, "adjustmentData", "adjustmentBasePhoto", "adjustmentBaseVideo", "alternatePhoto"] + (video ? [] : ["photoProxy"]))
         if resources.contains(where: { !known.contains($0.role) }) { try fail("P_RESOURCE_UNKNOWN", "Có tài nguyên hình/tiếng hoặc thành phần chưa phân loại an toàn.") }
         let rendered = resources.indices.filter { resources[$0].role == current }
         if rendered.count > 1 { try fail("P_CURRENT_AMBIGUOUS", "Có nhiều bản hiển thị đầy đủ; chưa xác định được nguồn chính.") }

@@ -96,15 +96,23 @@ enum VideoEngine {
         let extensions = (CMFormatDescriptionGetExtensions(format) as NSDictionary?) ?? NSDictionary()
         let atoms = extensions["SampleDescriptionExtensionAtoms"] as? [String: Data] ?? [:]
         if codec == kCMVideoCodecType_HEVC {
-            guard let config = atoms["hvcC"], config.count > 18, config[1] & 31 == 1, config[17] & 7 == 0, config[18] & 7 == 0 else { try reject("V_HEVC_PROFILE", "HEVC không phải Main 8-bit đã hỗ trợ; không tự chuyển HDR/Main10/spatial.") }
+            guard let config = atoms["hvcC"], config.count >= 23, config[0] == 1 else { try reject("V_HEVC_CONFIG", "Thiếu hoặc hỏng cấu hình hvcC của HEVC.") }
+            let profile = Int(config[1] & 31), lumaBits = Int(config[17] & 7) + 8, chromaBits = Int(config[18] & 7) + 8
+            diagnostic.notes += ["hevc.profile.\(profile)", "hevc.luma_bits.\(lumaBits)", "hevc.chroma_bits.\(chromaBits)"]
+            guard lumaBits == 8, chromaBits == 8 else { try reject("V_HEVC_BIT_DEPTH", "HEVC có luma/chroma \(lumaBits)/\(chromaBits)-bit; chỉ hỗ trợ SDR 8-bit, không tự tone-map.") }
+            guard [1, 2].contains(profile), config[16] & 3 == 1 else { try reject("V_HEVC_PROFILE", "Profile HEVC \(profile) hoặc chroma chưa hỗ trợ (yêu cầu stream 8-bit 4:2:0).") }
         } else {
             guard let config = atoms["avcC"], config.count > 3, [66, 77, 100].contains(Int(config[1])) else { try reject("V_H264_PROFILE", "Profile H.264 chưa xác minh hoặc thiếu avcC.") }
         }
         let pixelFormat = (extensions["FullRangeVideo"] as? Bool ?? false) ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        diagnostic.notes.append(pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ? "range.full" : "range.video")
         let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String
         let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String
         let matrix = extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String
-        guard let primaries, let transfer, let matrix else { try reject("V_COLOR_MISSING", "Thiếu nhãn màu; không đoán SDR/HDR hoặc tự gán Rec.709.") }
+        guard let primaries, let transfer, let matrix else {
+            let missing = [("primaries", primaries), ("transfer", transfer), ("matrix", matrix)].filter { $0.1 == nil }.map { $0.0 }.joined(separator: ", ")
+            try reject("V_COLOR_MISSING", "Thiếu nhãn màu (\(missing)); không tự gán SDR/Rec.709.")
+        }
         guard [kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String, kCMFormatDescriptionColorPrimaries_P3_D65 as String].contains(primaries),
               [kCMFormatDescriptionTransferFunction_ITU_R_709_2 as String, kCMFormatDescriptionTransferFunction_sRGB as String].contains(transfer),
               matrix == kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2 as String else { try reject("V_COLOR_UNSUPPORTED", "Hệ màu/HDR chưa được hỗ trợ; không tự tone-map.") }
@@ -171,7 +179,7 @@ enum VideoEngine {
         let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: info.facts.width, AVVideoHeightKey: info.facts.height,
             AVVideoColorPropertiesKey: info.colors,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: true]]
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: true, AVVideoProfileLevelKey: AVVideoProfileLevelHEVCMainAutoLevel]]
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw MediaFailure.unsupported("HEVC encoder/settings unavailable") }
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         videoInput.transform = info.video.preferredTransform; videoInput.metadata = info.video.metadata
@@ -217,7 +225,7 @@ enum VideoEngine {
         }
         let outputInfo = try inspect(partial)
         guard NSDictionary(dictionary: outputInfo.colors).isEqual(NSDictionary(dictionary: info.colors)), outputInfo.pixelFormat == info.pixelFormat else {
-            throw MediaFailure.invalid("Output color/range validation failed")
+            throw CompatibilityIssue(code: "V_OUTPUT_COLOR", reason: "Đầu ra đổi nhãn màu hoặc range; validator chặn xuất.", facts: outputInfo.diagnostic)
         }
         guard outputInfo.facts.width == info.facts.width, outputInfo.facts.height == info.facts.height,
               outputInfo.video.preferredTransform == info.video.preferredTransform,

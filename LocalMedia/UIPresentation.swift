@@ -181,7 +181,10 @@ enum ErrorPresenter {
                 isUnverifiedOrUnsupported: false
             )
         }
-        if lower.contains("export_unknown") || lower.contains("export_unverified") {
+        if lower.contains("export_unknown") {
+            return FriendlyError(title: "Lượt lưu chưa rõ kết quả", message: "Ứng dụng chưa xác định bản sao đã được lưu hay chưa.", suggestion: "Kiểm tra trực tiếp nơi lưu trước khi thử lại để tránh tạo bản trùng.", technicalDetail: raw, isUnverifiedOrUnsupported: true)
+        }
+        if lower.contains("export_unverified") {
             return FriendlyError(
                 title: "Lưu xong nhưng chưa xác minh đầy đủ",
                 message: "Bản sao có thể đã được ghi vào nơi lưu, nhưng ứng dụng chưa thể đọc lại để so khớp hash/thuộc tính cục bộ.",

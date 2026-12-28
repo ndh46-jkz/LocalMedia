@@ -9,6 +9,10 @@ struct PhotoChoice: Identifiable, @unchecked Sendable {
 }
 enum PhotosAdapter {
     static func resourceRole(_ type: PHAssetResourceType) -> String {
+        if #available(iOS 17.0, *) {
+            if type == .adjustmentBaseVideo { return "adjustmentBaseVideo" }
+            if type == .photoProxy { return "photoProxy" }
+        }
         switch type {
         case .photo: "photo"
         case .video: "video"
@@ -21,7 +25,7 @@ enum PhotosAdapter {
         case .pairedVideo: "pairedVideo"
         case .fullSizePairedVideo: "pairedVideo.fullSize"
         case .adjustmentBasePairedVideo: "pairedVideo.adjustmentBase"
-        @unknown default: type.rawValue == 12 ? "adjustmentBaseVideo" : "unknownResource"
+        default: "unknownResource"
         }
     }
     static func list() async -> [PhotoChoice] {
