@@ -76,8 +76,8 @@ enum VideoEngine {
         if asset.hasProtectedContent { try reject("V_ENCRYPTED", "Video được mã hóa/bảo vệ nên không thể nén.") }
         let videos = tracks.filter { $0.mediaType == .video }, audios = tracks.filter { $0.mediaType == .audio }
         guard !videos.isEmpty else { try reject("V_NO_VIDEO", "Không có track hình để nén.") }
-        guard videos.count == 1 else { try reject("V_MULTIPLE_VIDEO", "Có nhiều track hình; chưa hỗ trợ ghép/chọn góc nhìn an toàn.") }
-        guard audios.count <= 1 else { try reject("V_MULTIPLE_AUDIO", "Có nhiều track tiếng; không tự bỏ hoặc trộn luồng âm thanh.") }
+        guard videos.count == 1 else { try reject("V_MULTIPLE_VIDEO", "Có \(videos.count) track hình; chưa hỗ trợ ghép/chọn góc nhìn an toàn.") }
+        guard audios.count <= 1 else { try reject("V_MULTIPLE_AUDIO", "Có \(audios.count) track tiếng; không tự bỏ hoặc trộn luồng âm thanh.") }
         var auxiliary = [AuxiliaryTrack]()
         for (index, track) in tracks.enumerated() where track.mediaType != .video && track.mediaType != .audio {
             let identifiers = track.formatDescriptions.flatMap { value -> [String] in

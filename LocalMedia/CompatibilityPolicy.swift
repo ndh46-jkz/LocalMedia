@@ -88,7 +88,7 @@ enum TrackPolicy {
         }
         guard type == "meta", !codecs.isEmpty, codecs.allSatisfy({ ["mebx", "mett", "metx"].contains($0) }), recognized else {
             let code = ["text", "sbtl", "subt", "clcp"].contains(type) ? "V_AUX_CONTENT" : "V_AUX_UNKNOWN"
-            throw CompatibilityIssue(code: code, reason: "Track phụ chưa xác minh được vai trò hoặc mang nội dung cần giữ; không tự loại bỏ.", facts: facts)
+            throw CompatibilityIssue(code: code, reason: "Track #\(index) (\(type), codec \(codecs.joined(separator: ",")), \(identifiers.count) định danh): chưa xác minh được vai trò hoặc mang nội dung cần giữ; không tự loại bỏ.", facts: facts)
         }
         return AuxiliaryTrack(index: index, role: identifiers.contains(where: { $0.lowercased().contains("motion") }) ? .motionMetadata : .timedMetadata,
                               hasLocation: identifiers.contains(where: { $0.lowercased().contains("location") }))

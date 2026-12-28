@@ -25,6 +25,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     @Published var activePresetUsed: Preset?
     @Published var activeHintUsed: ContentHint?
     @Published var lastSavedMessage: String?
+    @Published var photosSaveSummary: String?
 
     let storage: JobStorage
     var dir: URL?
@@ -100,6 +101,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         activeHintUsed = nil
         warningAcknowledged = false
         exportAttempted = false
+        photosSaveSummary = nil
         if lastSavedMessage == nil {
             phase = .idle
             stage = "Chọn ảnh hoặc video có sẵn trên máy"
@@ -457,6 +459,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         Task {
             do {
                 stage = try await PhotosAdapter.save(result, original: choice, dir: dir, storage: storage, basename: sourceBase)
+                photosSaveSummary = stage.replacingOccurrences(of: "EXPORTED_VERIFIED: ", with: "").replacingOccurrences(of: "EXPORTED_UNVERIFIED: ", with: "")
             } catch {
                 stage = "EXPORT_UNKNOWN/FAILED: check Photos before retrying; commit may be uncertain."
             }

@@ -49,7 +49,7 @@ Unknown metadata, captions/subtitles, spatial/depth/HDR semantics and unknown co
 remain rejected. Identifier values and payloads never enter diagnostics. Timeline
 checks apply to essence; auxiliaries extending playback beyond essence are rejected.
 
-H.264/HEVC Main 8-bit SDR MOV/MP4: preserve VFR/sample timestamps, audio offsets,
+H.264/HEVC 8-bit SDR MOV/MP4 (Main-compatible profiles 1/2 only when hvcC reports 8-bit 4:2:0; P1 output explicitly Main 8-bit): preserve VFR/sample timestamps, audio offsets,
 transform and supported color. Accept tagged Rec.709 / P3-D65 with Rec.709 or sRGB
 transfer; do not invent missing tags. Full-range buffers negotiate the matching range,
 with output range/color readback still enforced. AAC mono/stereo including HE profiles
@@ -137,3 +137,24 @@ long runner waits here. No Bitrise credentials or user media added to repo.
 8. Airplane mode: cached thumbnails can appear; cloud-only original must fail locally
    with no download. Cancellation, low disk, background/kill during encode/export:
    scoped cleanup, recovery, no source change or automatic uncertain-save replay.
+
+## Verified checkpoint and final source delta
+
+2026-12-28: Xcode 16.4 / Swift 6.1.2 / SDK 18.5 workflow
+https://github.com/ndh46-jkz/LocalMedia/actions/runs/52296569263 completed SUCCESS for
+**b0680ce2c8df9ce17d75cdfb3b2f5b55efaceeab**: **38 XCTest cases, zero failures**.
+This includes actual native synthetic H.264 MOV + known timed metadata omission,
+HEVC MOV, H.264 MP4, unknown timed metadata rejection, VFR portrait/AAC/PCM/luma checks,
+JPEG→JPEG/HEIC/Auto, HEIC→HEIC, date/offset/GPS, safe cancellation/cleanup and all
+Vietnamese UI policy regressions. No real Camera-origin fixture was available.
+Unsigned IPA and xcresult artifacts are uploaded under that exact SHA (IPA artifact
+ID 18050456674). Compile fixes used the target SDK's public PhotoKit resource cases
+and native `kVTProfileLevel_HEVC_Main_AutoLevel` setting for AVAssetWriter; no direct
+VideoToolbox encoder session or third-party dependency was added.
+
+The final source commit after this checkpoint only improves rejection-message counts,
+shows the already computed Photos-property readback message outside technical details,
+and bumps the displayed version to **0.1.2 (3)**. Its exact SHA is in the chat/PR head.
+Tuất must build/verify this FINAL SHA for delivery, not hand the earlier 0.1.1 artifact
+to the user as the final build. CI/Bitrise coordination and IPA delivery remain the
+handoff step; no prolonged runner wait or merge is required here.

@@ -186,6 +186,9 @@ struct ResultReviewView: View {
                     Text(essentialMessage(item)).font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let message = model.photosSaveSummary {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
             Text("Khi lưu vào Ảnh, ngày chụp/vị trí từ thư viện nguồn được thiết lập rồi đọc lại khi có quyền. Ngày thêm vào thư viện vẫn là mới; không hứa giữ thứ tự theo ngày thêm.")
                 .font(.caption).foregroundStyle(.secondary)
 
