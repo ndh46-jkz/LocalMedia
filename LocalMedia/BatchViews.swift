@@ -51,7 +51,7 @@ struct AutomaticBatchView: View {
                     Text("Phát sinh khi giữ cả hai: \(UIFormat.bytes(session.addedBytes))")
                     Text("Không đồng nghĩa đã giải phóng dung lượng vật lý: Đã xóa gần đây và iCloud có thể còn giữ dữ liệu.").font(.caption)
                 }
-                if !batch.running && session.configuration.action != .copy {
+                if !batch.running && session.ended && session.configuration.action != .copy {
                     Section("\(session.saved) bản nén đã lưu; \(session.eligibleIDs.count) nguồn đủ điều kiện xác minh lại") {
                         if session.configuration.action == .review {
                             ForEach(session.items.filter { session.eligibleIDs.contains($0.id) }) { item in
