@@ -55,7 +55,7 @@ struct BatchSession: Codable, Sendable {
         }
     }
 }
-struct BatchCommitRecord: Codable, Sendable { let session: UUID, index: Int, outputID: String }
+struct BatchCommitRecord: Codable, Sendable { let session: UUID, index: Int, outputID: String; var verifiedDigest: String? = nil; var verifiedBytes: Int64? = nil }
 enum BatchPersistence {
     static var root: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalMedia/automatic") }
     static var sessionURL: URL { root.appendingPathComponent("session.json") }
@@ -188,11 +188,15 @@ enum BatchWork {
             committing = true; phase = "Đang lưu và xác minh trong Ảnh"
             let outcome = try await PhotosAdapter.save(result, original: choice, dir: job, storage: storage, basename: "LocalMedia", recordDestination: { id in
                 try BatchPersistence.write(BatchCommitRecord(session: sessionID, index: index, outputID: id), to: BatchPersistence.commitURL)
+            }, recordVerification: { id, hash, bytes in
+                try BatchPersistence.write(BatchCommitRecord(session: sessionID, index: index, outputID: id, verifiedDigest: hash, verifiedBytes: bytes), to: BatchPersistence.commitURL)
             })
+            session?.items[index].outputDigest = outcome.savedDigest ?? session?.items[index].outputDigest
+            session?.items[index].outputBytes = outcome.savedBytes ?? session?.items[index].outputBytes
             session?.items[index].outputID = outcome.destinationID ?? BatchPersistence.commit(for: sessionID, index: index)
             if outcome.verified, let outputID = outcome.destinationID, let output = PHAsset.fetchAssets(withLocalIdentifiers: [outputID], options: nil).firstObject {
                 session?.items[index].state = .saved; session?.items[index].copy = outcome.copy
-                CompressionIndex.shared.update(id: outputID, bytes: result.outputBytes, modified: output.modificationDate, preset: config.preset)
+                CompressionIndex.shared.update(id: outputID, bytes: outcome.savedBytes ?? result.outputBytes, modified: output.modificationDate, preset: config.preset)
             } else { session?.items[index].state = .needsReview; session?.items[index].note = "Đã yêu cầu lưu nhưng chưa xác minh; không tự lưu lại" }
         } catch MediaFailure.cancelled {
             if session?.items[index].state != .saving { session?.items[index].state = .pending }
@@ -220,6 +224,10 @@ enum BatchWork {
     func reconcileUncertainSaves() async {
         guard let count = session?.items.count else { return }
         for index in 0..<count where [.saving, .needsReview].contains(session!.items[index].state) {
+            if let data = try? Data(contentsOf: BatchPersistence.commitURL), let record = try? JSONDecoder().decode(BatchCommitRecord.self, from: data), record.session == session?.id, record.index == index {
+                session?.items[index].outputDigest = record.verifiedDigest ?? session?.items[index].outputDigest
+                session?.items[index].outputBytes = record.verifiedBytes ?? session?.items[index].outputBytes
+            }
             guard let sid = session?.id, let hash = session?.items[index].outputDigest,
                   let outputID = session?.items[index].outputID ?? BatchPersistence.commit(for: sid, index: index),
                   let output = PHAsset.fetchAssets(withLocalIdentifiers: [outputID], options: nil).firstObject else { session?.items[index].state = .needsReview; continue }

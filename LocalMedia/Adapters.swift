@@ -21,6 +21,8 @@ struct PhotoSaveOutcome: Sendable {
     let message: String
     var copy: VerifiedPhotoCopy? = nil
     var destinationID: String? = nil
+    var savedDigest: String? = nil
+    var savedBytes: Int64? = nil
     var verified: Bool { message.hasPrefix("EXPORTED_VERIFIED") }
 }
 enum PhotosAdapter {
@@ -83,7 +85,7 @@ enum PhotosAdapter {
             return cancel
         }
     }
-    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String, recordDestination: @escaping @Sendable (String) throws -> Void = { _ in }) async throws -> PhotoSaveOutcome {
+    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String, recordDestination: @escaping @Sendable (String) throws -> Void = { _ in }, recordVerification: @escaping @Sendable (String, String, Int64) throws -> Void = { _, _, _ in }) async throws -> PhotoSaveOutcome {
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard permission == .authorized || permission == .limited else { throw MediaFailure.invalid("Photos permission denied. Save to local Files instead.") }
         try storage.state(dir, "exporting")
@@ -120,13 +122,18 @@ enum PhotosAdapter {
             let expected = try JobStorage.hash(result.output, stop: StopFlag())
             let actual = try JobStorage.hash(copy, stop: StopFlag())
             let propsMatch = properties.essentialsMatch
-            try storage.state(dir, expected == actual && propsMatch ? "verified" : "unverified")
-            guard expected == actual && propsMatch else { return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: \(propertyDetail) Tệp hoặc thuộc tính chưa khớp; giữ bản gốc.") }
-            var outcome = PhotoSaveOutcome(message: "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại và xác minh bản nén.", destinationID: id)
+            let contentMatches: Bool
+            if expected == actual { contentMatches = true }
+            else { contentMatches = try await SavedPayload.matches(result.output, copy, video: result.isVideo) }
+            try storage.state(dir, contentMatches && propsMatch ? "verified" : "unverified")
+            guard contentMatches && propsMatch else { return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: \(propertyDetail) Tệp hoặc thuộc tính chưa khớp; giữ bản gốc.") }
+            let savedBytes = try StagingFile.currentSize(copy)
+            try recordVerification(id, actual, savedBytes)
+            var outcome = PhotoSaveOutcome(message: "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại và xác minh bản nén.", destinationID: id, savedDigest: actual, savedBytes: savedBytes)
             if let original, result.meetsThreshold {
                 let sourceHash = try await Task.detached { try result.sourceDigest ?? JobStorage.hash(result.source, stop: StopFlag()) }.value
-                outcome.copy = VerifiedPhotoCopy(sourceID: original.id, destinationID: id, sourceDigest: sourceHash, outputDigest: expected,
-                    sourceBytes: result.sourceBytes, outputBytes: result.outputBytes, sourceModified: original.asset.modificationDate, destinationModified: asset.modificationDate, minimumSavings: result.minimumSavings)
+                outcome.copy = VerifiedPhotoCopy(sourceID: original.id, destinationID: id, sourceDigest: sourceHash, outputDigest: actual,
+                    sourceBytes: result.sourceBytes, outputBytes: savedBytes, sourceModified: original.asset.modificationDate, destinationModified: asset.modificationDate, minimumSavings: result.minimumSavings)
             }
             return outcome
         } catch {
