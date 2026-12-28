@@ -4,7 +4,8 @@ import VideoToolbox
 import CoreVideo
 import AudioToolbox
 
-struct VideoInfo {
+// Immutable AVURLAsset/track snapshot loaded before it crosses onto the serial native writer queue.
+struct VideoInfo: @unchecked Sendable {
     let asset: AVURLAsset, video: AVAssetTrack, audio: AVAssetTrack?
     let facts: VideoFacts
     let colors: [String: Any]
@@ -58,22 +59,68 @@ enum VideoEngine {
     static func trackRole(_ type: AVMediaType) -> String {
         switch type { case .video: "video"; case .audio: "audio"; case .metadata: "metadata"; case .timecode: "timecode"; case .text: "text"; case .subtitle: "subtitle"; case .closedCaption: "closedCaption"; default: "unknown" }
     }
-    static func inspect(_ url: URL) throws -> VideoInfo {
+    static func inspect(_ url: URL, stop: StopFlag = StopFlag()) async throws -> VideoInfo {
+        try stop.check()
+        var diagnostic = StructureDiagnostic()
+        guard url.isFileURL else { throw ImportDiagnostics.issue("V_NONLOCAL_URL", stage: "asset.preflight", reason: "Chỉ inspect bản staging cục bộ, không tải URL mạng.") }
+        diagnostic.stage = "asset.preflight"
+        diagnostic.stagedExtension = ["mov", "mp4"].contains(url.pathExtension.lowercased()) ? url.pathExtension.lowercased() : "other"
+        let initialBytes: Int64
+        do { initialBytes = try StagingFile.currentSize(url); diagnostic.stagedBytes = initialBytes }
+        catch { throw ImportDiagnostics.issue("V_STAGE_FILE", stage: "asset.preflight", reason: "Tệp staging không còn tồn tại, rỗng hoặc không đọc được.", error: error, facts: diagnostic) }
         do { try ContainerGate.verify(url) }
-        catch let error as MediaFailure { throw CompatibilityIssue(code: "V_CONTAINER", reason: error.localizedDescription, facts: StructureDiagnostic()) }
-        catch { throw CompatibilityIssue(code: "V_CONTAINER_READ", reason: "Không đọc được cấu trúc container cục bộ.", facts: StructureDiagnostic()) }
+        catch let error as MediaFailure { throw CompatibilityIssue(code: "V_CONTAINER", reason: error.localizedDescription, facts: diagnostic) }
+        catch { throw ImportDiagnostics.issue("V_CONTAINER_READ", stage: "asset.preflight", reason: "Không đọc được cấu trúc container cục bộ.", error: error, facts: diagnostic) }
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         let header = try handle.read(upToCount: 4096) ?? Data()
         guard header.count >= 12, String(data: header[4..<8], encoding: .ascii) == "ftyp" else { throw MediaFailure.unsupported("Not a self-contained MOV/MP4 container") }
         let brand = String(data: header[8..<12], encoding: .ascii) ?? ""
         guard ["qt  ", "isom", "iso2", "mp41", "mp42", "M4V ", "avc1"].contains(brand) else { throw MediaFailure.unsupported("Unknown container brand") }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let tracks = asset.tracks
-        var diagnostic = StructureDiagnostic(tracks: tracks.map { track in
+        diagnostic.containerBrand = brand
+        let tracks: [AVAssetTrack]
+        do { tracks = try await AssetTrackLoading.load(facts: diagnostic) { try await asset.load(.tracks) } }
+        catch { try stop.check(); throw error }
+        try stop.check()
+        diagnostic.loadState = "tracks_loaded"
+        diagnostic.loadedTrackCount = tracks.count
+        let protected: Bool, duration: CMTime, assetMetadata: [AVMetadataItem]
+        do {
+            diagnostic.stage = "asset.load_properties"
+            protected = try await asset.load(.hasProtectedContent)
+            duration = try await asset.load(.duration)
+            assetMetadata = try await asset.load(.metadata)
+            for track in tracks {
+                try stop.check()
+                diagnostic.stage = "asset.load_track_properties"
+                // Explicit loading prevents unloaded synchronous getters returning empty/default snapshots.
+                _ = try await track.load(.formatDescriptions)
+                _ = try await track.load(.segments)
+                _ = try await track.load(.timeRange)
+                if track.mediaType == .video || track.mediaType == .audio {
+                    _ = try await track.load(.metadata)
+                    _ = try await track.load(.estimatedDataRate)
+                }
+                if track.mediaType == .video {
+                    _ = try await track.load(.naturalSize)
+                    _ = try await track.load(.preferredTransform)
+                    _ = try await track.load(.nominalFrameRate)
+                }
+            }
+        } catch { try stop.check(); throw ImportDiagnostics.issue("V_ASSET_PROPERTIES_LOAD", stage: diagnostic.stage ?? "asset.load_properties", reason: "Không tải được thuộc tính của asset/track; không coi là không có video.", error: error, facts: diagnostic) }
+        try stop.check()
+        diagnostic.protectedContent = protected
+        diagnostic.tracks = tracks.map { track in
             TrackDiagnostic(role: trackRole(track.mediaType), codecs: track.formatDescriptions.map { fourCC(CMFormatDescriptionGetMediaSubType($0 as! CMFormatDescription)) }, segments: track.segments.count, formatCount: track.formatDescriptions.count)
-        }, protectedContent: asset.hasProtectedContent)
+        }
+        do {
+            guard try StagingFile.currentSize(url) == initialBytes else { throw MediaFailure.invalid("Staging size changed") }
+        } catch { throw ImportDiagnostics.issue("V_STAGE_CHANGED", stage: "asset.after_load", reason: "Tệp staging bị mất hoặc đổi kích thước trong lúc tải asset.", error: error, facts: diagnostic) }
+        diagnostic.stage = "asset.eligibility"
+        StructureLog.shared.record("V_TRACKS_LOADED", diagnostic)
         func reject(_ code: String, _ reason: String) throws -> Never { throw CompatibilityIssue(code: code, reason: reason, facts: diagnostic) }
-        if asset.hasProtectedContent { try reject("V_ENCRYPTED", "Video được mã hóa/bảo vệ nên không thể nén.") }
+        if protected { try reject("V_ENCRYPTED", "Video được mã hóa/bảo vệ nên không thể nén.") }
+        guard !tracks.isEmpty else { try reject("V_TRACKS_EMPTY", "AVFoundation đã tải thành công nhưng trả danh sách track rỗng; xem staging/container trong diagnostic.") }
         let videos = tracks.filter { $0.mediaType == .video }, audios = tracks.filter { $0.mediaType == .audio }
         guard !videos.isEmpty else { try reject("V_NO_VIDEO", "Không có track hình để nén.") }
         guard videos.count == 1 else { try reject("V_MULTIPLE_VIDEO", "Có \(videos.count) track hình; chưa hỗ trợ ghép/chọn góc nhìn an toàn.") }
@@ -147,12 +194,12 @@ enum VideoEngine {
         }
         let essenceEnd = [v, a].compactMap { $0 }.map { CMTimeRangeGetEnd($0.timeRange).seconds }.max() ?? 0
         guard auxiliary.allSatisfy({ CMTimeRangeGetEnd(tracks[$0.index].timeRange).seconds <= essenceEnd + 1.0 / max(Double(v.nominalFrameRate), 1) }) else { try reject("V_AUX_DURATION", "Track phụ kéo dài thời gian phát vượt hình/tiếng; không tự cắt bỏ.") }
-        let f = VideoFacts(width: Int(size.width), height: Int(size.height), fps: Double(v.nominalFrameRate), duration: asset.duration.seconds, bitrate: Double(v.estimatedDataRate), audioRate: Double(a?.estimatedDataRate ?? 0))
+        let f = VideoFacts(width: Int(size.width), height: Int(size.height), fps: Double(v.nominalFrameRate), duration: duration.seconds, bitrate: Double(v.estimatedDataRate), audioRate: Double(a?.estimatedDataRate ?? 0))
         _ = try Planner.video(f, preset: .balanced, hint: .auto)
         StructureLog.shared.record("V_ACCEPTED", diagnostic)
         return VideoInfo(asset: asset, video: v, audio: a, facts: f,
             colors: [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix],
-            fileType: brand == "qt  " ? .mov : .mp4, metadata: asset.metadata, auxiliary: auxiliary, diagnostic: diagnostic, pixelFormat: pixelFormat)
+            fileType: brand == "qt  " ? .mov : .mp4, metadata: assetMetadata, auxiliary: auxiliary, diagnostic: diagnostic, pixelFormat: pixelFormat)
     }
     static func metadata(_ items: [AVMetadataItem]) -> [String: MetadataValue] {
         var result = [String: MetadataValue]()
@@ -168,7 +215,7 @@ enum VideoEngine {
         }
         return result
     }
-    static func run(source: URL, dir: URL, info: VideoInfo, plan: Plan, stop: StopFlag) throws -> MediaResult {
+    private static func writeNative(source: URL, dir: URL, info: VideoInfo, plan: Plan, stop: StopFlag) throws -> URL {
         try stop.check()
         let sourceBytes = try JobStorage.size(source)
         try JobStorage.budget(at: dir, bytes: try Planner.diskRequired(stage: 0, output: max(sourceBytes, plan.estimatedBytes), destinationCopy: true))
@@ -224,7 +271,17 @@ enum VideoEngine {
             group.wait()
             throw error
         }
-        let outputInfo = try inspect(partial)
+        return partial
+    }
+    static func run(source: URL, dir: URL, info: VideoInfo, plan: Plan, stop: StopFlag) async throws -> MediaResult {
+        let sourceBytes = try JobStorage.size(source)
+        let partial: URL = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { continuation.resume(returning: try writeNative(source: source, dir: dir, info: info, plan: plan, stop: stop)) }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+        let outputInfo = try await inspect(partial, stop: stop)
         guard NSDictionary(dictionary: outputInfo.colors).isEqual(NSDictionary(dictionary: info.colors)), outputInfo.pixelFormat == info.pixelFormat else {
             throw CompatibilityIssue(code: "V_OUTPUT_COLOR", reason: "Đầu ra đổi nhãn màu hoặc range; validator chặn xuất.", facts: outputInfo.diagnostic)
         }

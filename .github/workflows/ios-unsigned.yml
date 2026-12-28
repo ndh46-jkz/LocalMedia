@@ -30,6 +30,14 @@ jobs:
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = '18.5'
           grep -q '^Xcode 16.4$' /tmp/localmedia-xcode.txt
           grep -q 'Swift version 6.1.2' /tmp/localmedia-swift.txt
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          PHOTO_HEADERS="$SDK_PATH/System/Library/Frameworks/Photos.framework/Headers"
+          test -d "$PHOTO_HEADERS"
+          if grep -n 'PHAssetMediaSubtypeVideoScreenRecording' "$PHOTO_HEADERS"/*.h; then
+            echo 'Target SDK publishes screen-recording subtype; verify declaration availability above.'
+          else
+            echo 'Target SDK has no screen-recording declaration; narrow video-only 0x80000 shim is used.'
+          fi
       - name: Build and package unsigned IPA
         run: bash scripts/build-unsigned.sh
       - name: Upload unsigned IPA

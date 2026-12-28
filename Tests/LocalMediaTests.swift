@@ -159,10 +159,10 @@ final class LocalMediaTests: XCTestCase {
         let dir = try storage.make(), source = root.appendingPathComponent("fixture.mov")
         try await makeVideo(source, points: Array(0..<60), rotated: false)
         let before = try JobStorage.hash(source, stop: StopFlag())
-        let info = try VideoEngine.inspect(source), flag = StopFlag()
+        let info = try await VideoEngine.inspect(source), flag = StopFlag()
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) { flag.cancel() }
         do {
-            _ = try VideoEngine.run(source: source, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .auto), stop: flag)
+            _ = try await VideoEngine.run(source: source, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .auto), stop: flag)
             XCTFail("Cancellation must not produce a ready export")
         } catch MediaFailure.cancelled { }
         try storage.clean(dir)
@@ -206,10 +206,10 @@ final class LocalMediaTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(export.status, .completed)
-        let info = try VideoEngine.inspect(combined)
+        let info = try await VideoEngine.inspect(combined)
         XCTAssertNotNil(info.audio)
-        let result = try VideoEngine.run(source: combined, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .text), stop: StopFlag())
-        let output = try VideoEngine.inspect(result.output)
+        let result = try await VideoEngine.run(source: combined, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .text), stop: StopFlag())
+        let output = try await VideoEngine.inspect(result.output)
         XCTAssertEqual(output.video.preferredTransform, info.video.preferredTransform)
         XCTAssertNotNil(output.audio)
         // AAC passthrough must preserve decoded marker PCM exactly, not merely endpoints.
@@ -307,9 +307,9 @@ final class LocalMediaTests: XCTestCase {
             try await makeVideo(source, points: Array(0..<12), rotated: codec == .hevc, codec: codec, container: container,
                                 metadataID: metadata ? "mdta/com.apple.quicktime.camera.identifier" : nil)
             let hash = try JobStorage.hash(source, stop: StopFlag())
-            let info = try VideoEngine.inspect(source)
+            let info = try await VideoEngine.inspect(source)
             XCTAssertEqual(info.auxiliary.count, metadata ? 1 : 0)
-            let output = try VideoEngine.run(source: source, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .auto), stop: StopFlag())
+            let output = try await VideoEngine.run(source: source, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .auto), stop: StopFlag())
             XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), hash)
             XCTAssertEqual(output.output.pathExtension, container == .mov ? "mov" : "mp4")
             XCTAssertEqual(output.technicalNotes.count, metadata ? 1 : 0)
@@ -323,7 +323,8 @@ final class LocalMediaTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let dir = try storage.make(), source = dir.appendingPathComponent("fixture.mov")
         try await makeVideo(source, points: Array(0..<6), rotated: false, metadataID: "mdta/custom.unknown")
-        XCTAssertThrowsError(try VideoEngine.inspect(source)) { XCTAssertEqual(($0 as? CompatibilityIssue)?.code, "V_AUX_UNKNOWN") }
+        do { _ = try await VideoEngine.inspect(source); XCTFail("Unknown metadata must not pass") }
+        catch { XCTAssertEqual((error as? CompatibilityIssue)?.code, "V_AUX_UNKNOWN") }
     }
     func testJPEGToJPEGHEICAndAutomaticPreserveEssentialsAndSource() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -374,10 +375,10 @@ final class LocalMediaTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(writer.status, .completed)
-        let info = try VideoEngine.inspect(source)
+        let info = try await VideoEngine.inspect(source)
         let plan = try Planner.video(info.facts, preset: .balanced, hint: .auto)
         let before = try JobStorage.hash(source, stop: StopFlag())
-        let result = try VideoEngine.run(source: source, dir: dir, info: info, plan: plan, stop: StopFlag())
+        let result = try await VideoEngine.run(source: source, dir: dir, info: info, plan: plan, stop: StopFlag())
         XCTAssertTrue(result.isVideo)
         XCTAssertGreaterThan(result.outputBytes, 0)
         XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), before)

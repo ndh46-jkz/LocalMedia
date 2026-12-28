@@ -6,8 +6,15 @@ struct StructureDiagnostic: Codable, Sendable {
     var selectedResource: String?
     var assetSubtypeBits: UInt64?
     var tracks: [TrackDiagnostic] = []
-    var protectedContent = false
+    var protectedContent: Bool? = nil
     var notes: [String] = []
+    var stage: String?
+    var stagedBytes: Int64?
+    var stagedExtension: String?
+    var containerBrand: String?
+    var loadState: String?
+    var loadedTrackCount: Int?
+    var nativeErrors: [NativeErrorCode]?
 }
 struct TrackDiagnostic: Codable, Sendable {
     let role: String

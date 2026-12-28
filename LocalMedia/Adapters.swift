@@ -47,33 +47,22 @@ enum PhotosAdapter {
         if asset.mediaSubtypes.contains(.videoHighFrameRate) { try reject("P_SLOW_MOTION", "Video quay chậm/tốc độ cao cần xử lý timeline riêng.") }
         if asset.mediaSubtypes.contains(.videoCinematic) { try reject("P_CINEMATIC", "Video Điện ảnh có dữ liệu chỉnh tiêu cự chưa được hỗ trợ.") }
         let benign: PHAssetMediaSubtype = [.photoPanorama, .photoHDR, .photoScreenshot, .videoStreamed, .videoTimelapse]
-        guard asset.mediaSubtypes.rawValue & ~benign.rawValue == 0 else { try reject("P_SUBTYPE_UNKNOWN", "Mục có đặc tính chưa phân loại an toàn; xem mã subtype trong chi tiết kỹ thuật.") }
+        guard PhotoSubtypeCompatibility.unknownBits(asset.mediaSubtypes.rawValue, video: asset.mediaType == .video, knownBenign: benign.rawValue) == 0 else { try reject("P_SUBTYPE_UNKNOWN", "Mục có đặc tính chưa phân loại an toàn; xem mã subtype trong chi tiết kỹ thuật.") }
         guard asset.mediaType == .image || asset.mediaType == .video else { try reject("P_MEDIA_TYPE", "Mục không phải ảnh hoặc video.") }
         let descriptors = resources.map { PhotoResourceFact(role: resourceRole($0.type), isRaw: UTType($0.uniformTypeIdentifier)?.conforms(to: .rawImage) == true) }
         let index = try PhotoResourcePolicy.select(descriptors, video: asset.mediaType == .video, facts: facts)
         let resource = resources[index]
         facts.selectedResource = descriptors[index].role
         facts.notes = resources.count > 1 ? ["primary_selected_supplemental_not_exported"] : []
+        if asset.mediaType == .video && asset.mediaSubtypes.rawValue & PhotoSubtypeCompatibility.screenRecording != 0 { facts.notes.append("subtype.screen_recording_compat") }
+        facts.stage = "photos.resource_selected"
         StructureLog.shared.record("P_SELECTED", facts)
-        let output = dir.appendingPathComponent("source")
         let options = PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed = false
-        guard FileManager.default.createFile(atPath: output.path, contents: nil) else { throw MediaFailure.disk }
-        let stream = try PhotoStream(url: output, stop: stop)
-        let done = DispatchSemaphore(value: 0)
-        let completion = PhotoCompletion()
         let manager = PHAssetResourceManager.default()
-        let request = manager.requestData(for: resource, options: options, dataReceivedHandler: { data in
-            stream.receive(data)
-        }, completionHandler: { error in completion.error = error; done.signal() })
-        while done.wait(timeout: .now() + 0.1) == .timedOut {
-            do { try stop.check(); try stream.check() }
-            catch { manager.cancelDataRequest(request) }
+        return try PhotoResourceCopy.stage(in: dir, expectedVideo: asset.mediaType == .video, stop: stop, facts: facts) { receive, complete in
+            let request = manager.requestData(for: resource, options: options, dataReceivedHandler: receive, completionHandler: complete)
+            return { manager.cancelDataRequest(request) }
         }
-        try stream.close()
-        try stop.check()
-        if completion.error != nil { throw MediaFailure.unsupported("Photos resource unavailable locally or permission denied. Download independently, or use local Files.") }
-        _ = try JobStorage.size(output)
-        return output
     }
     static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String) async throws -> String {
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
@@ -120,25 +109,33 @@ final class PhotoCompletion: @unchecked Sendable {
     var identifier: String?
 }
 enum FilesAdapter {
-    static func stage(_ source: URL, dir: URL, stop: StopFlag) throws -> URL {
-        let scoped = source.startAccessingSecurityScopedResource()
+    static func stage(_ source: URL, dir: URL, stop: StopFlag, scopeAlreadyHeld: Bool = false) throws -> URL {
+        do { return try copyToStage(source, dir: dir, stop: stop, scopeAlreadyHeld: scopeAlreadyHeld) }
+        catch let issue as CompatibilityIssue { throw issue }
+        catch let failure as MediaFailure { throw failure }
+        catch { throw ImportDiagnostics.issue("F_FILE_ACCESS", stage: "files.access", reason: "Không đọc được tệp đã chọn trong phạm vi quyền hiện có.", error: error) }
+    }
+    private static func copyToStage(_ source: URL, dir: URL, stop: StopFlag, scopeAlreadyHeld: Bool) throws -> URL {
+        guard source.isFileURL else { throw ImportDiagnostics.issue("F_NONLOCAL_URL", stage: "files.selection", reason: "Tệp được chọn không phải URL file cục bộ.") }
+        let scoped = !scopeAlreadyHeld && source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let values = try source.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .isSymbolicLinkKey])
         guard values.isUbiquitousItem != true, values.isSymbolicLink != true else { throw MediaFailure.unsupported("iCloud or symbolic-link source declined. Choose a confirmed local copy.") }
         let bytes = try JobStorage.size(source)
         guard bytes <= 8 * 1024 * 1024 * 1024 else { throw MediaFailure.unsupported("Source exceeds the initial 8 GiB job limit") }
         try JobStorage.budget(at: dir, bytes: try Planner.diskRequired(stage: bytes, output: bytes, destinationCopy: true))
-        let output = dir.appendingPathComponent("source")
+        let output = dir.appendingPathComponent("source.pending")
         var coordinationError: NSError?, failure: Error?
         NSFileCoordinator().coordinate(readingItemAt: source, options: .withoutChanges, error: &coordinationError) { url in
             do { try JobStorage.copy(url, to: output, stop: stop) } catch { failure = error }
         }
-        if let error = coordinationError { throw error }
-        if let failure { throw failure }
-        return output
+        if let error = coordinationError { throw ImportDiagnostics.issue("F_COORDINATE_READ", stage: "files.coordination", reason: "Không điều phối được đọc tệp đã chọn.", error: error) }
+        if let failure = failure as? MediaFailure { throw failure }
+        if let failure { throw ImportDiagnostics.issue("F_STAGE_WRITE", stage: "files.staging", reason: "Không sao chép hoàn tất tệp đã chọn.", error: failure) }
+        return try StagingFile.finalize(output, in: dir, expectedVideo: nil, stop: stop)
     }
-    static func save(_ ready: URL, folder: URL, stop: StopFlag, basename: String = "LocalMedia") throws -> String {
-        let scoped = folder.startAccessingSecurityScopedResource()
+    static func save(_ ready: URL, folder: URL, stop: StopFlag, basename: String = "LocalMedia", scopeAlreadyHeld: Bool = false) throws -> String {
+        let scoped = !scopeAlreadyHeld && folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         let values = try folder.resourceValues(forKeys: [.isUbiquitousItemKey, .isDirectoryKey])
         guard values.isDirectory == true, values.isUbiquitousItem != true else { throw MediaFailure.unsupported("Choose a local destination folder") }
@@ -167,5 +164,11 @@ final class PhotoStream: @unchecked Sendable {
         } catch { failure = error }
     }
     func check() throws { lock.lock(); defer { lock.unlock() }; if let failure { throw failure } }
-    func close() throws { try handle.close(); try check() }
+    func close() throws {
+        lock.lock(); defer { lock.unlock() }
+        defer { try? handle.close() }
+        if let failure { throw failure }
+        try handle.synchronize()
+        try handle.close()
+    }
 }
