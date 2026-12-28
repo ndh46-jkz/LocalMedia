@@ -34,6 +34,8 @@ struct HomeView: View {
     @State private var confirmExtreme = false
     @State private var confirmBatchReplacement = false
     @State private var showPrivacySheet = false
+    @State private var transferredBatchIDs: [String] = []
+    @State private var showTransferredBatch = false
 
     var body: some View {
         NavigationStack {
@@ -101,6 +103,9 @@ struct HomeView: View {
             }
             .sheet(isPresented: $showPrivacySheet) {
                 PrivacyDiagnosticsSheet()
+            }
+            .navigationDestination(isPresented: $showTransferredBatch) {
+                AutomaticBatchView(batch: batch, library: library, selected: transferredBatchIDs)
             }
         }
         .background(DocumentPickerBridge(request: $pickerRequest, onSelection: { kind, urls in
@@ -183,6 +188,25 @@ struct HomeView: View {
                 .background(Color(.secondarySystemBackground))
             }
 
+            if batch.running || (batch.session != nil && batch.session?.ended == false) {
+                HStack(spacing: 10) {
+                    Image(systemName: batch.running ? "bolt.circle.fill" : "pause.circle.fill")
+                        .foregroundStyle(batch.running ? Color.accentColor : Color.orange)
+                    Text(batch.running ? "Phiên nén tự động đang chạy" : "Phiên nén tự động đang tạm dừng")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("Mở") {
+                        transferredBatchIDs = []
+                        showTransferredBatch = true
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.08))
+            }
+
             if !model.pending.isEmpty {
                 pendingQueueBanner
             }
@@ -225,6 +249,20 @@ struct HomeView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if model.queuedPhotoCount > 0 {
+                Button("Sang tự động") {
+                    let result = model.extractQueuedPhotoIDsForBatch()
+                    transferredBatchIDs = result.photoIDs
+                    if !transferredBatchIDs.isEmpty {
+                        showTransferredBatch = true
+                    } else {
+                        model.friendlyError = ErrorPresenter.map("Không còn đọc được mục đã chọn trong Ảnh; kiểm tra quyền truy cập.")
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .disabled(model.busy || batch.running)
+            }
             Button("Xóa") {
                 model.clearPendingSelection()
             }
@@ -253,7 +291,7 @@ struct HomeView: View {
                         .foregroundStyle(.tint)
                     Text("Chọn tệp cục bộ")
                         .font(.title3.weight(.semibold))
-                    Text("Hỗ trợ ảnh JPEG/HEIC (tối đa 30 MP, 8-bit RGB) và video MOV/MP4 chuẩn SDR Rec.709. Không tải tệp từ đám mây.")
+                    Text("Hỗ trợ ảnh JPEG/HEIC/PNG (không trong suốt, tối đa 30 MP, 8-bit RGB) và video MOV/MP4 chuẩn SDR Rec.709. Không tải tệp từ đám mây.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

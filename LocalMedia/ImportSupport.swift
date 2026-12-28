@@ -30,8 +30,12 @@ enum ImportDiagnostics {
 }
 
 enum StagedMediaKind: String, Sendable {
-    case mov, mp4, jpg, heic
+    case mov, mp4, jpg, heic, png
     var video: Bool { self == .mov || self == .mp4 }
+    static func isVideoURL(_ url: URL) -> Bool {
+        if let detected = StagingFile.detectedKind(at: url) { return detected.video }
+        return StagedMediaKind(rawValue: url.pathExtension.lowercased())?.video ?? false
+    }
 }
 enum StagingFile {
     static func currentSize(_ url: URL) throws -> Int64 {
@@ -43,12 +47,20 @@ enum StagingFile {
     }
     static func kind(header: Data) -> StagedMediaKind? {
         if header.count >= 3 && header.starts(with: [0xff, 0xd8, 0xff]) { return .jpg }
+        if header.count >= 8 && header.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { return .png }
         guard header.count >= 12, String(data: header[4..<8], encoding: .ascii) == "ftyp" else { return nil }
         let brand = String(data: header[8..<12], encoding: .ascii) ?? ""
         if brand == "qt  " { return .mov }
         if ["isom", "iso2", "mp41", "mp42", "M4V ", "avc1"].contains(brand) { return .mp4 }
         if ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"].contains(brand) { return .heic }
         return nil
+    }
+    static func detectedKind(at url: URL) -> StagedMediaKind? {
+        guard url.isFileURL,
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 32) else { return nil }
+        return kind(header: header)
     }
     /// Called only after the streaming handle is closed. Rename an owned temporary copy, never its source.
     static func finalize(_ pending: URL, in directory: URL, expectedVideo: Bool?, stop: StopFlag,

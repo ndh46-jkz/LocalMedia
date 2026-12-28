@@ -45,10 +45,67 @@ enum ImageEngine {
         guard supported.contains(target) else { throw MediaFailure.unsupported("Native image encoder unavailable for selected format") }
         return target as CFString
     }
-    static func formatName(_ type: CFString) -> String { type as String == UTType.heic.identifier ? "HEIC" : "JPEG" }
+    static func formatName(_ type: CFString) -> String {
+        switch type as String {
+        case UTType.heic.identifier: "HEIC"
+        case UTType.png.identifier: "PNG"
+        default: "JPEG"
+        }
+    }
+    static func isOpaqueAlphaInfo(_ info: CGImageAlphaInfo) -> Bool {
+        [.none, .noneSkipFirst, .noneSkipLast].contains(info)
+    }
+    /// Returns true when the image has no alpha channel or when every single pixel has alpha == 255.
+    /// Avoids rejecting real iOS RGBA8 screenshots that carry an unused opaque alpha channel.
+    static func isEffectivelyOpaque(_ image: CGImage) -> Bool {
+        if isOpaqueAlphaInfo(image.alphaInfo) { return true }
+        let width = image.width, height = image.height
+        guard width > 0, height > 0 else { return false }
+        let bytesPerRow = width * 4
+        var buffer = Data(count: bytesPerRow * height)
+        let rendered = buffer.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress,
+                  let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(
+                      data: base,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: space,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard rendered else { return false }
+        return buffer.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var index = 3
+            while index < bytes.count {
+                if bytes[index] != 255 { return false }
+                index += 4
+            }
+            return true
+        }
+    }
+    private static func opaqueCopy(of image: CGImage) -> CGImage? {
+        guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: image.width,
+                  height: image.height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: space,
+                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+              ) else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return ctx.makeImage()
+    }
     static func inspect(_ url: URL) throws -> ImageInfo {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let type = CGImageSourceGetType(src), [UTType.jpeg.identifier, UTType.heic.identifier].contains(type as String),
+              let type = CGImageSourceGetType(src), [UTType.jpeg.identifier, UTType.heic.identifier, UTType.png.identifier].contains(type as String),
               CGImageSourceGetCount(src) == 1,
               CGImageSourceGetStatus(src) == .statusComplete,
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any],
@@ -56,9 +113,8 @@ enum ImageEngine {
               let h = props[kCGImagePropertyPixelHeight as String] as? Int,
               w > 0, h > 0, w <= 16000, h <= 16000, Int64(w) * Int64(h) <= 30_000_000,
               (props[kCGImagePropertyDepth as String] as? Int ?? 0) == 8,
-              (props[kCGImagePropertyHasAlpha as String] as? Bool ?? false) == false,
               (props[kCGImagePropertyColorModel as String] as? String) == "RGB" else {
-            throw MediaFailure.unsupported("Only single opaque 8-bit RGB JPEG/HEIC up to 30 MP is supported")
+            throw MediaFailure.unsupported("Only single opaque 8-bit RGB JPEG/HEIC/PNG up to 30 MP is supported")
         }
         // Known SDK auxiliary identifiers; absence is not a proof about proprietary fields.
         let auxiliary = ["urn:com:apple:photo:2017:aux:depth", "urn:com:apple:photo:2017:aux:disparity",
@@ -69,9 +125,14 @@ enum ImageEngine {
         }
         guard let image = CGImageSourceCreateImageAtIndex(src, 0, nil), image.bitsPerComponent == 8,
               let space = image.colorSpace, space.model == .rgb,
-              [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo),
               [CGColorSpace.sRGB, CGColorSpace.displayP3].contains(space.name ?? "" as CFString) else {
             throw MediaFailure.unsupported("Unknown color profile or image decoder")
+        }
+        let reportsAlpha = (props[kCGImagePropertyHasAlpha as String] as? Bool ?? false)
+        if reportsAlpha || !isOpaqueAlphaInfo(image.alphaInfo) {
+            guard isEffectivelyOpaque(image) else {
+                throw MediaFailure.unsupported("Image contains transparency (alpha channel); LocalMedia does not drop alpha silently")
+            }
         }
         let orientation = props[kCGImagePropertyOrientation as String] as? Int ?? 1
         guard (1...8).contains(orientation) else { throw MediaFailure.unsupported("Invalid orientation") }
@@ -102,7 +163,12 @@ enum ImageEngine {
         guard let src = CGImageSourceCreateWithURL(source as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { throw MediaFailure.invalid("Image decode failed") }
         let targetType = try outputType(info, format: format)
-        let ext = targetType as String == UTType.jpeg.identifier ? "jpg" : "heic"
+        let ext: String
+        switch targetType as String {
+        case UTType.jpeg.identifier: ext = "jpg"
+        case UTType.png.identifier: ext = "png"
+        default: ext = "heic"
+        }
         let partial = dir.appendingPathComponent("output.partial.\(ext)")
         guard let dst = CGImageDestinationCreateWithURL(partial as CFURL, targetType, 1, nil) else { throw MediaFailure.unsupported("Native image encoder unavailable") }
         var properties: [String: Any] = [kCGImageDestinationLossyCompressionQuality as String: preset.quality,
@@ -111,7 +177,8 @@ enum ImageEngine {
             if let dictionary = info.properties[group] as? [String: Any] { properties[group] = dictionary.filter { keys.contains($0.key) } }
         }
         properties[kCGImagePropertyIPTCDictionary as String] = [kCGImagePropertyIPTCKeywords as String: [CompressionMarker.value(preset)]]
-        CGImageDestinationAddImage(dst, image, properties as CFDictionary)
+        let outputImage = isOpaqueAlphaInfo(image.alphaInfo) ? image : (opaqueCopy(of: image) ?? image)
+        CGImageDestinationAddImage(dst, outputImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(dst) else { throw MediaFailure.invalid("Image finalization failed") }
         try stop.check()
         let out = try inspect(partial)

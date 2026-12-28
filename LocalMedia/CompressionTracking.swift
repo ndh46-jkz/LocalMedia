@@ -29,6 +29,18 @@ struct SavingsAssessment: Equatable, Sendable {
     func resetThresholds() { for preset in Preset.allCases { defaults.removeObject(forKey: "savings." + preset.rawValue) }; revision += 1 }
     func lastPreset(video: Bool) -> Preset { defaults.string(forKey: video ? "preset.video" : "preset.image").flatMap(Preset.init(rawValue:)) ?? .balanced }
     func setPreset(_ preset: Preset, video: Bool) { defaults.set(preset.rawValue, forKey: video ? "preset.video" : "preset.image") }
+    func lastImageFormat() -> ImageOutputFormat { defaults.string(forKey: "image.outputFormat").flatMap(ImageOutputFormat.init(rawValue:)) ?? .automatic }
+    func setImageFormat(_ format: ImageOutputFormat) { defaults.set(format.rawValue, forKey: "image.outputFormat") }
+    func lastVideoHint() -> ContentHint { defaults.string(forKey: "video.contentHint").flatMap(ContentHint.init(rawValue:)) ?? .auto }
+    func setVideoHint(_ hint: ContentHint) { defaults.set(hint.rawValue, forKey: "video.contentHint") }
+    func lastMode() -> String { defaults.string(forKey: "ui.lastMode") ?? "manual" }
+    func setMode(_ mode: String) { defaults.set(mode, forKey: "ui.lastMode") }
+    func lastBatchPreset() -> Preset { defaults.string(forKey: "batch.preset").flatMap(Preset.init(rawValue:)) ?? .balanced }
+    func setBatchPreset(_ preset: Preset) { defaults.set(preset.rawValue, forKey: "batch.preset") }
+    func lastBatchAction() -> BatchAction { defaults.string(forKey: "batch.action").flatMap(BatchAction.init(rawValue:)) ?? .replace }
+    func setBatchAction(_ action: BatchAction) { defaults.set(action.rawValue, forKey: "batch.action") }
+    func cloudAutoDownload() -> Bool { defaults.object(forKey: "download.autoSelected") as? Bool ?? true }
+    func setCloudAutoDownload(_ enabled: Bool) { defaults.set(enabled, forKey: "download.autoSelected") }
 }
 struct CompressionRecord: Codable, Sendable {
     var preset: Preset?
@@ -80,7 +92,7 @@ enum CompressionMarker {
     }
     static func read(_ url: URL) async -> Preset? {
         guard url.isFileURL else { return nil }
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil), let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+        if !StagedMediaKind.isVideoURL(url), let source = CGImageSourceCreateWithURL(url as CFURL, nil), let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
            let iptc = p[kCGImagePropertyIPTCDictionary as String] as? [String: Any], let keywords = iptc[kCGImagePropertyIPTCKeywords as String] as? [String] {
             return keywords.compactMap(preset).first
         }
@@ -98,7 +110,7 @@ enum CompressionJob {
                     videoInfo: VideoInfo? = nil, videoPlan: Plan? = nil) async throws -> MediaResult {
         let before = try JobStorage.hash(source, stop: stop)
         var result: MediaResult
-        if CGImageSourceCreateWithURL(source as CFURL, nil) != nil {
+        if !StagedMediaKind.isVideoURL(source) {
             result = try ImageEngine.run(source: source, dir: dir, preset: preset, stop: stop, format: format)
         } else {
             let info: VideoInfo
