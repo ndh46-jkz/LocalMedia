@@ -24,13 +24,19 @@ enum PhotosAdapter {
               resource.type == .photo || resource.type == .video else { throw MediaFailure.unsupported("Live, edited, burst, RAW, slow-motion or multiple Photos resources") }
         let output = dir.appendingPathComponent("source")
         let options = PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed = false
+        guard FileManager.default.createFile(atPath: output.path, contents: nil) else { throw MediaFailure.disk }
+        let stream = try PhotoStream(url: output, stop: stop)
         let done = DispatchSemaphore(value: 0)
         let completion = PhotoCompletion()
-        PHAssetResourceManager.default().writeData(for: resource, toFile: output, options: options) { error in
-            completion.error = error; done.signal()
+        let manager = PHAssetResourceManager.default()
+        let request = manager.requestData(for: resource, options: options, dataReceivedHandler: { data in
+            stream.receive(data)
+        }, completionHandler: { error in completion.error = error; done.signal() })
+        while done.wait(timeout: .now() + 0.1) == .timedOut {
+            do { try stop.check(); try stream.check() }
+            catch { manager.cancelDataRequest(request) }
         }
-        // writeData cannot be cancelled. Wait for completion before releasing job files.
-        while done.wait(timeout: .now() + 0.1) == .timedOut { }
+        try stream.close()
         try stop.check()
         if completion.error != nil { throw MediaFailure.unsupported("Photos resource unavailable locally or permission denied. Download independently, or use local Files.") }
         _ = try JobStorage.size(output)
@@ -103,4 +109,25 @@ enum FilesAdapter {
         guard try JobStorage.hash(ready, stop: stop) == JobStorage.hash(target, stop: stop) else { return "EXPORTED_UNVERIFIED: new copy exists but hash differs." }
         return "EXPORTED_VERIFIED: new local copy re-opened; SHA-256 matches."
     }
+}
+
+final class PhotoStream: @unchecked Sendable {
+    private let lock = NSLock()
+    private let handle: FileHandle, url: URL, stop: StopFlag
+    private var count: Int64 = 0
+    private var failure: Error?
+    init(url: URL, stop: StopFlag) throws { self.url = url; self.stop = stop; handle = try FileHandle(forWritingTo: url) }
+    func receive(_ data: Data) {
+        lock.lock(); defer { lock.unlock() }
+        guard failure == nil else { return }
+        do {
+            try stop.check()
+            count += Int64(data.count)
+            guard count <= 8 * 1024 * 1024 * 1024 else { throw MediaFailure.unsupported("Photos source exceeds 8 GiB limit") }
+            try JobStorage.budget(at: url.deletingLastPathComponent(), bytes: Int64(data.count) + 32 * 1024 * 1024)
+            try handle.write(contentsOf: data)
+        } catch { failure = error }
+    }
+    func check() throws { lock.lock(); defer { lock.unlock() }; if let failure { throw failure } }
+    func close() throws { try handle.close(); try check() }
 }

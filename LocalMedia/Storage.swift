@@ -10,7 +10,7 @@ struct Journal: Codable {
 final class JobStorage: @unchecked Sendable {
     let root: URL
     init(root: URL? = nil) throws {
-        self.root = root ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalMediaJobs", isDirectory: true)
+        self.root = (root ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalMediaJobs", isDirectory: true)).resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
         var url = self.root
         var values = URLResourceValues(); values.isExcludedFromBackup = true
