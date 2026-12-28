@@ -29,9 +29,7 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: HomeTab = .photos
-    @State private var importing = false
-    @State private var exporting = false
-    @State private var confirmLocal = false
+    @State private var pickerRequest: DocumentPickerRequest?
     @State private var confirmExtreme = false
     @State private var showPrivacySheet = false
 
@@ -42,7 +40,7 @@ struct HomeView: View {
                     ResultReviewView(
                         model: model,
                         result: result,
-                        onRequestFilesExport: { exporting = true },
+                        onRequestFilesExport: { pickerRequest = DocumentPickerRequest(kind: .destination) },
                         onDismiss: {
                             model.lastSavedMessage = nil
                             model.release()
@@ -82,16 +80,6 @@ struct HomeView: View {
                 }
             }
             .confirmationDialog(
-                "Xác nhận tệp đang có sẵn trên máy",
-                isPresented: $confirmLocal,
-                titleVisibility: .visible
-            ) {
-                Button("Tôi xác nhận tệp ở trên máy") { importing = true }
-                Button("Hủy", role: .cancel) {}
-            } message: {
-                Text("Chỉ chọn tệp trong Trên iPhone của tôi hoặc đã tải hoàn toàn về máy. Tránh tệp chỉ nằm trên iCloud.")
-            }
-            .confirmationDialog(
                 "Xác nhận dùng mức Nén mạnh",
                 isPresented: $confirmExtreme,
                 titleVisibility: .visible
@@ -101,33 +89,19 @@ struct HomeView: View {
             } message: {
                 Text("Mức Nén mạnh là nén có mất dữ liệu cao và có thể làm giảm rõ độ nét chữ và chi tiết chuyển động.")
             }
-            .fileImporter(
-                isPresented: $importing,
-                allowedContentTypes: [.image, .movie],
-                allowsMultipleSelection: true
-            ) { value in
-                switch value {
-                case .success(let urls):
-                    model.enqueue(urls.map { .file($0) })
-                case .failure:
-                    model.stage = "Không thể mở trình chọn Tệp hoặc đã hủy."
-                }
-            }
-            .fileImporter(
-                isPresented: $exporting,
-                allowedContentTypes: [.folder]
-            ) { value in
-                switch value {
-                case .success(let folder):
-                    model.saveFiles(folder)
-                case .failure:
-                    model.stage = "Không thể chọn thư mục lưu hoặc đã hủy."
-                }
-            }
             .sheet(isPresented: $showPrivacySheet) {
                 PrivacyDiagnosticsSheet()
             }
         }
+        .background(DocumentPickerBridge(request: $pickerRequest, onSelection: { kind, urls in
+            switch kind {
+            case .input: model.enqueueFiles(urls)
+            case .destination: if let folder = urls.first { model.saveFiles(folder) }
+            }
+        }, onFailure: { issue in
+            model.stage = issue.localizedDescription
+            model.friendlyError = ErrorPresenter.map(issue.localizedDescription)
+        }).frame(width: 0, height: 0))
     }
 
     private var mainPickerView: some View {
@@ -223,7 +197,7 @@ struct HomeView: View {
             }
             Spacer()
             Button("Xóa") {
-                model.pending = []
+                model.clearPendingSelection()
             }
             .font(.caption)
             .buttonStyle(.bordered)
@@ -258,7 +232,7 @@ struct HomeView: View {
                 .padding(.top, 28)
 
                 Button {
-                    confirmLocal = true
+                    pickerRequest = DocumentPickerRequest(kind: .input)
                 } label: {
                     Label("Chọn tệp trên máy", systemImage: "plus.circle.fill")
                         .frame(maxWidth: .infinity)

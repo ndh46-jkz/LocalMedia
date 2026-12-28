@@ -111,9 +111,9 @@ struct FriendlyError: Equatable, Sendable {
 enum ErrorPresenter {
     static func map(_ raw: String) -> FriendlyError {
         let lower = raw.lowercased()
-        if raw.hasPrefix("[P_") || raw.hasPrefix("[V_") {
+        if raw.hasPrefix("[P_") || raw.hasPrefix("[V_") || raw.hasPrefix("[F_") || raw.hasPrefix("[I_") {
             let first = raw.components(separatedBy: "\n").first ?? raw
-            return FriendlyError(title: raw.hasPrefix("[P_") ? "Không thể dùng tài nguyên Ảnh này" : "Video chưa tương thích",
+            return FriendlyError(title: raw.hasPrefix("[P_") ? "Không thể dùng tài nguyên Ảnh này" : ((raw.hasPrefix("[F_") || raw.hasPrefix("[I_")) ? "Không thể mở/đọc Tệp" : "Video chưa tương thích"),
                 message: first, suggestion: "Bản gốc không thay đổi. Chi tiết kỹ thuật chỉ ghi loại tài nguyên/track và mã lỗi, không ghi tên tệp hoặc GPS.",
                 technicalDetail: raw, isUnverifiedOrUnsupported: true)
         }

@@ -32,6 +32,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     var sourceBase = "LocalMedia"
     var choice: PhotoChoice?
     var stop = StopFlag()
+    private var inputScopes: [URL: [ScopedURLLease]] = [:]
 
     init() {
         storage = JobStorage()
@@ -54,6 +55,23 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         }
     }
 
+    func enqueueFiles(_ urls: [URL]) {
+        guard pending.count + urls.count <= SelectionPolicy.maxQueueCount else { enqueue(urls.map { .file($0) }); return }
+        for url in urls { inputScopes[url, default: []].append(ScopedURLLease(url)) }
+        enqueue(urls.map { .file($0) })
+    }
+    func clearPendingSelection() {
+        pending = []
+        inputScopes.removeAll() // Lease deinit balances each successful startAccessing call.
+    }
+    private func takeScope(_ url: URL) -> ScopedURLLease {
+        if var held = inputScopes[url], !held.isEmpty {
+            let lease = held.removeFirst()
+            inputScopes[url] = held.isEmpty ? nil : held
+            return lease
+        }
+        return ScopedURLLease(url)
+    }
     func enqueue(_ items: [PendingSource]) {
         guard !items.isEmpty else { return }
         guard pending.count + items.count <= SelectionPolicy.maxQueueCount else {
@@ -129,14 +147,16 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     }
 
     func importFile(_ url: URL) {
+        let lease = takeScope(url)
         do {
             let job = try begin(), flag = stop
             sourceBase = ExportName.base(url.lastPathComponent)
             phase = .staging
             stage = "Đang tạo bản tạm chỉ đọc từ Tệp…"
             Task {
+                defer { lease.finish() }
                 do {
-                    let staged = try await Task.detached { try FilesAdapter.stage(url, dir: job, stop: flag) }.value
+                    let staged = try await Task.detached { try FilesAdapter.stage(url, dir: job, stop: flag, scopeAlreadyHeld: lease.acquired) }.value
                     source = staged
                     sourceDescription = sourceBase
                     phase = .readyToCompress
@@ -147,6 +167,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                 idle()
             }
         } catch {
+            lease.finish()
             handleFailure(error, job: nil, clearSource: false)
         }
     }
@@ -190,7 +211,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
 
     func previewPlan() {
         guard !busy, let source else { return }
-        let preset = preset, hint = hint, imageFormat = imageOutputFormat
+        let preset = preset, hint = hint, imageFormat = imageOutputFormat, flag = stop
         busy = true
         phase = .inspecting
         friendlyError = nil
@@ -211,7 +232,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                         )
                         return (text, summary)
                     }
-                    let video = try VideoEngine.inspect(source)
+                    let video = try await VideoEngine.inspect(source, stop: flag)
                     let plan = try Planner.video(video.facts, preset: preset, hint: hint)
                     let text = "\(preset.rawValue): \(video.facts.width)×\(video.facts.height), original FPS/VFR, HEVC \(plan.bitrate) bit/s, estimated \(ByteCountFormatter.string(fromByteCount: plan.estimatedBytes, countStyle: .file)). \(plan.explanation)"
                     let summary = PlanSummary(
@@ -281,7 +302,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                             isVideo: false
                         )
                     } else {
-                        let info = try VideoEngine.inspect(source)
+                        let info = try await VideoEngine.inspect(source, stop: flag)
                         let plan = try Planner.video(info.facts, preset: chosenPreset, hint: chosenHint)
                         isImage = false
                         videoInfo = info
@@ -302,7 +323,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     if isImage {
                         output = try ImageEngine.run(source: source, dir: dir, preset: chosenPreset, stop: flag, format: imageFormat)
                     } else {
-                        output = try VideoEngine.run(source: source, dir: dir, info: videoInfo!, plan: videoPlan!, stop: flag)
+                        output = try await VideoEngine.run(source: source, dir: dir, info: videoInfo!, plan: videoPlan!, stop: flag)
                     }
                     guard try JobStorage.hash(source, stop: flag) == before else {
                         throw MediaFailure.invalid("Source immutability validation failed")
@@ -414,9 +435,9 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     if CGImageSourceCreateWithURL(source as CFURL, nil) != nil {
                         result = try ImageEngine.run(source: source, dir: dir, preset: preset, stop: flag, format: imageFormat)
                     } else {
-                        let info = try VideoEngine.inspect(source)
+                        let info = try await VideoEngine.inspect(source, stop: flag)
                         let plan = try Planner.video(info.facts, preset: preset, hint: hint)
-                        result = try VideoEngine.run(source: source, dir: dir, info: info, plan: plan, stop: flag)
+                        result = try await VideoEngine.run(source: source, dir: dir, info: info, plan: plan, stop: flag)
                     }
                     guard try JobStorage.hash(source, stop: flag) == before else {
                         throw MediaFailure.invalid("Source immutability validation failed")
@@ -478,6 +499,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     func saveFiles(_ folder: URL) {
         guard !busy, !exportAttempted, let result, let dir,
               warningAcknowledged || !result.requiresWarningAcknowledgment else { return }
+        let lease = ScopedURLLease(folder)
         busy = true
         exportAttempted = true
         phase = .saving
@@ -485,9 +507,10 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         stage = "Finishing save…"
         let storage = storage, basename = sourceBase
         Task {
+            defer { lease.finish() }
             do {
                 try storage.state(dir, "exporting")
-                stage = try await Task.detached { try FilesAdapter.save(result.output, folder: folder, stop: StopFlag(), basename: basename) }.value
+                stage = try await Task.detached { try FilesAdapter.save(result.output, folder: folder, stop: StopFlag(), basename: basename, scopeAlreadyHeld: lease.acquired) }.value
                 try storage.state(dir, "verified")
             } catch {
                 stage = "EXPORT_UNKNOWN/FAILED: check destination before retrying. A partial new copy may remain."
