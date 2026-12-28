@@ -107,7 +107,11 @@ final class BatchTrackingTests: XCTestCase {
         XCTAssertEqual(GalleryOrdering.ordered(rows, filter:.all, sort:.largest), ["large","small","unknown"])
         XCTAssertEqual(GalleryOrdering.ordered(rows, filter:.all, sort:.smallest), ["small","large","unknown"])
         XCTAssertEqual(GalleryOrdering.ordered(rows, filter:.compressed, sort:.largest), ["small"])
-        let large = (0..<5000).map { GalleryItemInfo(id:String($0),date:nil,bytes:$0 % 3 == 0 ? nil : Int64($0 + 1),preset:nil) }
+        var large: [GalleryItemInfo] = []
+        for i in 0..<5000 {
+            let bytes: Int64? = i % 3 == 0 ? nil : Int64(i + 1)
+            large.append(GalleryItemInfo(id:String(i),date:nil,bytes:bytes,preset:nil))
+        }
         let ordered = GalleryOrdering.ordered(large,filter:.all,sort:.largest)
         XCTAssertEqual(ordered.count,5000)
         let knownCount = large.filter { $0.bytes != nil }.count
