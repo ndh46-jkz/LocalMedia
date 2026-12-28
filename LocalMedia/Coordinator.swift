@@ -500,7 +500,10 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         }
     }
 
-    private func showDeletionProgress() { phase = .saving; stage = "Đang chờ iOS xác nhận xóa bản gốc…" }
+    private func showDeletionProgress() {
+        guard UIApplication.shared.applicationState == .active else { stop.cancel(); return }
+        phase = .saving; stage = "Đang chờ iOS xác nhận xóa bản gốc…"
+    }
     func replaceSavedCopies() {
         guard !busy, !replacementCopies.isEmpty else { return }
         let copies = replacementCopies

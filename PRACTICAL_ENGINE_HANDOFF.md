@@ -66,7 +66,9 @@ Batch button on the gallery acts only on up to 20 results already reviewed, save
 verified in this session. The existing one-item queue stays manual. Candidate receipts
 are consumed once before attempting replacement and are not persisted/replayed after
 restart. New verification work uses owned jobs and is cancellable before the destructive
-PhotoKit call. During system commit, app cancellation does not pretend to roll it back.
+PhotoKit call. Progress and cancel are visible during pre-delete verification. The last
+UI boundary requires the app still be active, including when a preceding save completed
+while backgrounded. During system commit, app cancellation does not pretend to roll it back.
 Journal recovery recognizes interrupted deletion and prompts inspection, without replay.
 
 Public PhotoKit has no atomic compare-media-version-and-delete API. We check fresh

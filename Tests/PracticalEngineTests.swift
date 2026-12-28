@@ -39,6 +39,8 @@ final class PracticalEngineTests: XCTestCase {
         _ = await PhotosAdapter.replace([], storage: storage, verify: { _, _ in XCTFail("No receipt after save failure"); return false }, remove: { _ in XCTFail("Unverified save must never delete") })
         let stop = StopFlag()
         _ = await PhotosAdapter.replace([copy("cancelled")], storage: storage, stop: stop, verify: { _, _ in stop.cancel(); return true }, remove: { _ in XCTFail("Cancel before native delete must prevent the request") })
+        let backgroundStop = StopFlag()
+        _ = await PhotosAdapter.replace([copy("background")], storage: storage, stop: backgroundStop, willDelete: { backgroundStop.cancel() }, verify: { _, _ in true }, remove: { _ in XCTFail("Background/cancel at the last boundary must prevent deletion") })
         let trace = ReplacementTrace()
         let message = await PhotosAdapter.replace([copy("denied")], storage: storage, verify: { _, _ in true }, remove: { _ in
             await trace.add("delete-once")

@@ -279,6 +279,13 @@ struct ResultReviewView: View {
 
     private var actionButtons: some View {
         VStack(spacing: 10) {
+            if model.busy {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(model.stage).font(.caption)
+                    if model.phase != .saving { Button("Hủy") { model.cancel() }.buttonStyle(.bordered) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let error = model.friendlyError {
                 ErrorBannerView(error: error)
             }
