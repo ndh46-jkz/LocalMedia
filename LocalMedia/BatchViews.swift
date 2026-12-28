@@ -18,6 +18,7 @@ struct CompressionSettingsView: View {
 struct AutomaticBatchView: View {
     @ObservedObject var batch: AutomaticBatch
     @ObservedObject var library: PhotoLibraryModel
+    @ObservedObject private var preferences = CompressionPreferences.shared
     let selected: [String]
     @State private var reviewItem: PhotoChoice?
     @State private var scope = 0
@@ -71,7 +72,7 @@ struct AutomaticBatchView: View {
                     Picker("Phạm vi", selection: $scope) { Text("Đã chọn").tag(0); Text("Chưa nén trong phạm vi hiện tại").tag(1); Text("Album đang xem").tag(2) }
                     Picker("Media", selection: $media) { ForEach(BatchMedia.allCases) { Text($0.title).tag($0) } }
                     Picker("Preset cố định", selection: $preset) { ForEach(Preset.allCases) { Text($0.displayNameVI).tag($0) } }
-                    Text("Ngưỡng: \(CompressionPreferences.shared.threshold(preset))%")
+                    Text("Ngưỡng: \(preferences.threshold(preset))%")
                     Picker("Sau nén", selection: $action) { ForEach(BatchAction.allCases) { Text($0.title).tag($0) } }
                     Toggle("Cho phép tải từng bản gốc từ iCloud", isOn: $cloud)
                     Toggle("Chỉ Wi-Fi (theo giới hạn PhotoKit hiện có)", isOn: $wifi)
@@ -101,6 +102,6 @@ struct AutomaticBatchView: View {
     }
     private func begin() {
         guard !snapshot.isEmpty else { batch.message = "Không có mục chưa được nhận diện phù hợp trong phạm vi này."; return }
-        batch.start(ids: snapshot, configuration: BatchConfiguration(preset: preset, threshold: CompressionPreferences.shared.threshold(preset), action: action, cloud: cloud, wifiOnly: wifi))
+        batch.start(ids: snapshot, configuration: BatchConfiguration(preset: preset, threshold: preferences.threshold(preset), action: action, cloud: cloud, wifiOnly: wifi))
     }
 }
