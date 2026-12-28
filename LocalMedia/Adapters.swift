@@ -9,16 +9,20 @@ struct PhotoChoice: Identifiable, @unchecked Sendable {
 }
 /// Issued only after a new Photos resource matches the already validated ready file.
 /// Session-only: never replay deletion after relaunch or an uncertain completion.
-struct VerifiedPhotoCopy: Sendable {
+struct VerifiedPhotoCopy: Codable, Sendable {
     let sourceID: String, destinationID: String
     let sourceDigest: String, outputDigest: String
     let sourceBytes: Int64, outputBytes: Int64
     let sourceModified: Date?, destinationModified: Date?
-    var canReplace: Bool { sourceID != destinationID && Planner.hasSavings(source: sourceBytes, output: outputBytes) }
+    var minimumSavings: Int = 30
+    var canReplace: Bool { sourceID != destinationID && SavingsAssessment(source: sourceBytes, output: outputBytes, threshold: minimumSavings).status == .meets }
 }
 struct PhotoSaveOutcome: Sendable {
     let message: String
     var copy: VerifiedPhotoCopy? = nil
+    var destinationID: String? = nil
+    var savedDigest: String? = nil
+    var savedBytes: Int64? = nil
     var verified: Bool { message.hasPrefix("EXPORTED_VERIFIED") }
 }
 enum PhotosAdapter {
@@ -81,13 +85,17 @@ enum PhotosAdapter {
             return cancel
         }
     }
-    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String) async throws -> PhotoSaveOutcome {
+    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String, recordDestination: @escaping @Sendable (String) throws -> Void = { _ in }, recordVerification: @escaping @Sendable (String, String, Int64) throws -> Void = { _, _, _ in }) async throws -> PhotoSaveOutcome {
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard permission == .authorized || permission == .limited else { throw MediaFailure.invalid("Photos permission denied. Save to local Files instead.") }
         try storage.state(dir, "exporting")
         let pending = PhotoCompletion()
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
+            pending.identifier = request.placeholderForCreatedAsset?.localIdentifier
+            if let id = pending.identifier {
+                do { try recordDestination(id) } catch { pending.error = error; return }
+            }
             let options = PHAssetResourceCreationOptions(); options.shouldMoveFile = false
             options.originalFilename = "\(basename)-LocalMedia-\(UUID().uuidString).\(result.output.pathExtension)"
             request.addResource(with: result.isVideo ? .video : .photo, fileURL: result.output, options: options)
@@ -95,10 +103,14 @@ enum PhotosAdapter {
             request.location = original?.asset.location
             request.isFavorite = original?.asset.isFavorite ?? false
             pending.identifier = request.placeholderForCreatedAsset?.localIdentifier
+            if let id = pending.identifier {
+                do { try recordDestination(id) } catch { pending.error = error }
+            }
             // Destination identifier only, stored privately while commit is uncertain.
             // Recovery never automatically repeats the creation request.
             try? storage.state(dir, "exporting", destinationID: pending.identifier)
         }
+        if let error = pending.error { throw error }
         guard let id = pending.identifier,
               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {
             try storage.state(dir, "unverified")
@@ -113,13 +125,18 @@ enum PhotosAdapter {
             let expected = try JobStorage.hash(result.output, stop: StopFlag())
             let actual = try JobStorage.hash(copy, stop: StopFlag())
             let propsMatch = properties.essentialsMatch
-            try storage.state(dir, expected == actual && propsMatch ? "verified" : "unverified")
-            guard expected == actual && propsMatch else { return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: \(propertyDetail) Tệp hoặc thuộc tính chưa khớp; giữ bản gốc.") }
-            var outcome = PhotoSaveOutcome(message: "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại và xác minh bản nén.")
-            if let original, result.hasSavings {
+            let contentMatches: Bool
+            if expected == actual { contentMatches = true }
+            else { contentMatches = try await SavedPayload.matches(result.output, copy, video: result.isVideo) }
+            try storage.state(dir, contentMatches && propsMatch ? "verified" : "unverified")
+            guard contentMatches && propsMatch else { return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: \(propertyDetail) Tệp hoặc thuộc tính chưa khớp; giữ bản gốc.") }
+            let savedBytes = try StagingFile.currentSize(copy)
+            try recordVerification(id, actual, savedBytes)
+            var outcome = PhotoSaveOutcome(message: "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại và xác minh bản nén.", destinationID: id, savedDigest: actual, savedBytes: savedBytes)
+            if let original, result.meetsThreshold {
                 let sourceHash = try await Task.detached { try result.sourceDigest ?? JobStorage.hash(result.source, stop: StopFlag()) }.value
-                outcome.copy = VerifiedPhotoCopy(sourceID: original.id, destinationID: id, sourceDigest: sourceHash, outputDigest: expected,
-                    sourceBytes: result.sourceBytes, outputBytes: result.outputBytes, sourceModified: original.asset.modificationDate, destinationModified: asset.modificationDate)
+                outcome.copy = VerifiedPhotoCopy(sourceID: original.id, destinationID: id, sourceDigest: sourceHash, outputDigest: actual,
+                    sourceBytes: result.sourceBytes, outputBytes: savedBytes, sourceModified: original.asset.modificationDate, destinationModified: asset.modificationDate, minimumSavings: result.minimumSavings)
             }
             return outcome
         } catch {
@@ -145,16 +162,18 @@ enum PhotosAdapter {
         return true
     }
     static func deleteSources(_ copies: [VerifiedPhotoCopy]) async throws {
+        let submission = PhotoCompletion()
         try await PHPhotoLibrary.shared().performChanges {
             var sources = [PHAsset]()
             for copy in copies {
                 guard let source = PHAsset.fetchAssets(withLocalIdentifiers: [copy.sourceID], options: nil).firstObject,
                       let destination = PHAsset.fetchAssets(withLocalIdentifiers: [copy.destinationID], options: nil).firstObject,
-                      source.modificationDate == copy.sourceModified, destination.modificationDate == copy.destinationModified else { return }
+                      source.modificationDate == copy.sourceModified, destination.modificationDate == copy.destinationModified else { submission.error = MediaFailure.invalid("Nguồn hoặc bản nén đã đổi quyền/nội dung; không gửi yêu cầu xóa."); return }
                 sources.append(source)
             }
             PHAssetChangeRequest.deleteAssets(sources as NSArray) // iOS owns confirmation/authorization. Never touch Recently Deleted.
         }
+        if let error = submission.error { throw error }
         guard PHAsset.fetchAssets(withLocalIdentifiers: copies.map(\.sourceID), options: nil).count == 0,
               PHAsset.fetchAssets(withLocalIdentifiers: copies.map(\.destinationID), options: nil).count == copies.count else {
             throw MediaFailure.invalid("Chưa xác nhận thay thế trong Ảnh; không tự thử xóa lại.")
@@ -167,22 +186,23 @@ enum PhotosAdapter {
                         verify: (@Sendable (VerifiedPhotoCopy, URL) async throws -> Bool)? = nil,
                         remove: @Sendable ([VerifiedPhotoCopy]) async throws -> Void = { try await deleteSources($0) }) async -> String {
         let sourceIDs = Set(copies.map(\.sourceID))
-        var eligible = [VerifiedPhotoCopy](), jobs = [URL](), deleteJobs = [URL](), seen = Set<String>()
+        var eligible = [VerifiedPhotoCopy](), jobs = [URL](), seen = Set<String>()
         defer { for job in jobs { try? storage.clean(job) } }
         for copy in copies where copy.canReplace && !sourceIDs.contains(copy.destinationID) && seen.insert(copy.sourceID).inserted {
             do {
-                let job = try storage.make(); jobs.append(job)
+                let job = try storage.make(); defer { try? storage.clean(job) }
                 try stop.check()
                 let matches: Bool
                 if let verify { matches = try await verify(copy, job) }
                 else { matches = try await verifyReplacement(copy, in: job, stop: stop) }
-                if matches { eligible.append(copy); deleteJobs.append(job) }
+                if matches { eligible.append(copy) }
             } catch { /* Any inability to re-read/hash the exact original and saved copy vetoes deletion. */ }
         }
         guard !eligible.isEmpty else { return "Đã giữ bản gốc: chưa có bản nén đủ điều kiện và được xác minh lại để thay thế." }
         do {
             try stop.check()
-            for job in deleteJobs { try storage.state(job, "deleting") }
+            let deletionJob = try storage.make(); jobs.append(deletionJob)
+            try storage.state(deletionJob, "deleting")
             await willDelete()
             try stop.check()
             try await remove(eligible)

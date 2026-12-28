@@ -5,10 +5,13 @@ import UIKit
 struct MediaBrowserView: View {
     @ObservedObject var library: PhotoLibraryModel
     let pendingCount: Int
+    var manualBusy = false
+    @ObservedObject var batch: AutomaticBatch
     let onQueue: ([PhotoChoice]) -> Void
 
+    @State private var visible = true
     @State private var selectedIDs: [String] = []
-    @State private var selectedMap: [String: PhotoChoice] = [:]
+    @State private var selectedMap: [String: Bool] = [:]
     @State private var previewItem: PhotoChoice?
     @State private var showLimitAlert = false
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -25,6 +28,19 @@ struct MediaBrowserView: View {
     var body: some View {
         VStack(spacing: 0) {
             filterBar
+            HStack {
+                Picker("Trạng thái", selection: Binding(get: { library.compressionFilter }, set: { clearSelection(); library.selectCompression($0) })) { ForEach(GalleryCompressionFilter.allCases) { Text($0.title).tag($0) } }
+                Picker("Sắp xếp", selection: Binding(get: { library.sortOrder }, set: { clearSelection(); library.selectSort($0) })) { ForEach(GallerySort.allCases) { Text($0.title).tag($0) } }
+            }.font(.caption)
+            HStack {
+                Button("Chọn tất cả") { selectedIDs = library.orderedIDs; selectedMap = Dictionary(uniqueKeysWithValues: selectedIDs.map { ($0, true) }); library.setSelecting(true) }
+                Button("Bỏ chọn tất cả") { clearSelection() }
+                NavigationLink("Nén tự động") { AutomaticBatchView(batch: batch, library: library, selected: selectedIDs) }.disabled(manualBusy || library.measuringSizes)
+            }.font(.caption).padding(6)
+            Text("Chưa nén = chưa được LocalMedia nhận diện. Dung lượng chỉ có khi đã đọc thực tế; mục chưa biết ở cuối.").font(.caption2).foregroundStyle(.secondary)
+            if library.selectedAlbum != nil {
+                Picker("Loại trong album", selection: $library.albumMedia) { ForEach(BatchMedia.allCases) { Text($0.title).tag($0) } }.onChange(of: library.albumMedia) { _ in clearSelection(); library.reloadCurrentFilter() }
+            }
             if library.isLimitedAccess {
                 limitedBanner
             }
@@ -41,11 +57,14 @@ struct MediaBrowserView: View {
                 library.refreshAuthorization()
             }
         }
+        .onAppear { visible = true; pruneRevokedSelection() }
+        .onChange(of: batch.running) { running in library.setSelecting(running || !selectedIDs.isEmpty) }
         .onDisappear {
+            visible = false
             library.cancelAllThumbnails()
         }
         .onChange(of: library.libraryRevision) { _ in
-            pruneRevokedSelection()
+            if visible { pruneRevokedSelection() }
         }
         .sheet(item: $previewItem) { item in
             PhotoAssetPreviewSheet(choice: item, library: library)
@@ -61,7 +80,7 @@ struct MediaBrowserView: View {
         HStack(spacing: 8) {
             if library.filter == .albums && library.selectedAlbum != nil {
                 Button {
-                    library.closeAlbum()
+                    clearSelection(); library.closeAlbum()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
@@ -74,7 +93,7 @@ struct MediaBrowserView: View {
 
             Picker("Lọc thư viện", selection: Binding(
                 get: { library.filter },
-                set: { library.selectFilter($0) }
+                set: { clearSelection(); library.selectFilter($0) }
             )) {
                 ForEach(LibraryFilter.allCases) { f in
                     Text(f.titleVI).tag(f)
@@ -186,7 +205,7 @@ struct MediaBrowserView: View {
             } else {
                 ForEach(library.albums) { album in
                     Button {
-                        library.openAlbum(album)
+                        clearSelection(); library.openAlbum(album)
                     } label: {
                         HStack {
                             Image(systemName: "rectangle.stack")
@@ -211,7 +230,8 @@ struct MediaBrowserView: View {
     }
 
     private var gridView: some View {
-        ScrollView {
+        let ranks = Dictionary(uniqueKeysWithValues: selectedIDs.enumerated().map { ($0.element, $0.offset + 1) })
+        return ScrollView {
             if let album = library.selectedAlbum {
                 HStack {
                     Text(album.title)
@@ -240,7 +260,7 @@ struct MediaBrowserView: View {
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(library.visibleItems) { item in
                     let isSelected = selectedMap[item.id] != nil
-                    let orderIndex = selectedIDs.firstIndex(of: item.id).map { $0 + 1 }
+                    let orderIndex = ranks[item.id]
                     PhotoGridCell(
                         choice: item,
                         library: library,
@@ -274,28 +294,29 @@ struct MediaBrowserView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Đã chọn \(selectedIDs.count) mục")
                     .font(.subheadline.weight(.semibold))
-                Text("Còn trống \(remainingSlots)/\(SelectionPolicy.maxQueueCount) chỗ trong hàng đợi")
+                Text("Thủ công tối đa 20; tự động không giới hạn 20/50 mục")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Button("Đọc dung lượng cục bộ") { library.measureSizes(selectedIDs) }.disabled(library.measuringSizes || batch.running || manualBusy)
             Spacer()
             Button("Bỏ chọn") {
-                selectedIDs.removeAll()
-                selectedMap.removeAll()
+                clearSelection()
             }
             .font(.subheadline)
             .buttonStyle(.bordered)
 
             Button {
-                let ordered = selectedIDs.compactMap { selectedMap[$0] }
-                selectedIDs.removeAll()
-                selectedMap.removeAll()
+                guard selectedIDs.count + pendingCount <= SelectionPolicy.maxQueueCount else { showLimitAlert = true; return }
+                let ordered = library.choices(for: selectedIDs)
+                clearSelection()
                 onQueue(ordered)
             } label: {
                 Text(selectedIDs.count == 1 ? "Chọn mục này" : "Tiếp tục (\(selectedIDs.count))")
                     .font(.subheadline.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
+            .disabled(batch.running || manualBusy || library.measuringSizes)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -305,6 +326,7 @@ struct MediaBrowserView: View {
         }
     }
 
+    private func clearSelection() { selectedIDs = []; selectedMap = [:]; library.setSelecting(false) }
     private func pruneRevokedSelection() {
         var idsToCheck = selectedIDs
         if let activePreviewID = previewItem?.id, !idsToCheck.contains(activePreviewID) {
@@ -317,6 +339,7 @@ struct MediaBrowserView: View {
             if kept.count != selectedIDs.count {
                 let keptSet = Set(kept)
                 selectedIDs = kept
+                library.setSelecting(!kept.isEmpty)
                 selectedMap = selectedMap.filter { keptSet.contains($0.key) }
             }
         }
@@ -329,17 +352,11 @@ struct MediaBrowserView: View {
         if selectedMap[item.id] != nil {
             selectedMap.removeValue(forKey: item.id)
             selectedIDs.removeAll { $0 == item.id }
+            library.setSelecting(!selectedIDs.isEmpty)
             return
         }
-        guard SelectionPolicy.canToggleOn(
-            id: item.id,
-            currentSelected: Set(selectedIDs),
-            pendingCount: pendingCount
-        ) else {
-            showLimitAlert = true
-            return
-        }
-        selectedMap[item.id] = item
+        selectedMap[item.id] = true
+        library.setSelecting(true)
         selectedIDs.append(item.id)
     }
 }
@@ -352,6 +369,7 @@ private struct PhotoGridCell: View {
     let onTap: () -> Void
     let onPreview: () -> Void
 
+    @ObservedObject private var index = CompressionIndex.shared
     @State private var thumbnail: UIImage?
     @State private var thumbnailTicket: UUID?
     @State private var isCloudOnly = false
@@ -407,6 +425,11 @@ private struct PhotoGridCell: View {
                     }
                 }
 
+                VStack(alignment: .leading) {
+                    if let preset = index.record(for: choice.asset)?.preset { Text(preset.displayNameVI).font(.system(size: 9, weight: .semibold)).padding(3).background(.black.opacity(0.65), in: Capsule()).foregroundStyle(.white) }
+                    Spacer()
+                    HStack { Spacer(); Text(index.record(for: choice.asset).map { UIFormat.bytes($0.bytes) } ?? "? dung lượng").font(.system(size: 9)).padding(3).background(.black.opacity(0.6)).foregroundStyle(.white) }
+                }.padding(.leading, 3).padding(.top, 32).allowsHitTesting(false)
                 // Selection checkmark badge
                 ZStack {
                     Circle()
@@ -494,7 +517,7 @@ private struct PhotoGridCell: View {
     }
 }
 
-private struct PhotoAssetPreviewSheet: View {
+struct PhotoAssetPreviewSheet: View {
     let choice: PhotoChoice
     let library: PhotoLibraryModel
     @Environment(\.dismiss) private var dismiss

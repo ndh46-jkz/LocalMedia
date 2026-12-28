@@ -296,7 +296,7 @@ enum VideoEngine {
         catch { throw VideoValidation.issue(side: "encode", check: "native_create", expected: "reader/writer initialized", actual: "native initialization failed", error: error, plan: plan.transformation) }
         let essence = [info.video, info.audio].compactMap { $0 }
         writer.movieTimeScale = try VideoClock.common(essence.flatMap { [$0.naturalTimeScale, $0.timeRange.start.timescale, $0.timeRange.duration.timescale, CMTimeRangeGetEnd($0.timeRange).timescale] })
-        writer.metadata = basicMetadata(info.metadata)
+        writer.metadata = basicMetadata(info.metadata) + [CompressionMarker.videoItem(plan.usedPreset)]
         let videoOutput = AVAssetReaderTrackOutput(track: info.video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: info.pixelFormat])
         videoOutput.alwaysCopiesSampleData = false
         let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc,

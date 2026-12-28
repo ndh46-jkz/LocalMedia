@@ -26,6 +26,7 @@ enum HomeTab: String, CaseIterable, Identifiable {
 struct HomeView: View {
     @StateObject private var model = Coordinator()
     @StateObject private var library = PhotoLibraryModel()
+    @StateObject private var batch = AutomaticBatch()
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: HomeTab = .photos
@@ -58,6 +59,7 @@ struct HomeView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) { NavigationLink { CompressionSettingsView() } label: { Image(systemName: "gearshape") } }
                 if model.result == nil && model.source == nil {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button {
@@ -74,6 +76,7 @@ struct HomeView: View {
             .onChange(of: model.hint) { _ in model.planText = ""; model.planSummary = nil }
             .onChange(of: scenePhase) { phase in
                 if phase != .active {
+                    batch.background()
                     model.background()
                 } else {
                     library.refreshAuthorization()
@@ -198,6 +201,8 @@ struct HomeView: View {
                 MediaBrowserView(
                     library: library,
                     pendingCount: model.pending.count,
+                    manualBusy: model.busy,
+                    batch: batch,
                     onQueue: { items in
                         model.enqueue(items.map { .photo($0) })
                     }
@@ -232,7 +237,7 @@ struct HomeView: View {
             }
             .font(.caption.weight(.semibold))
             .buttonStyle(.borderedProminent)
-            .disabled(model.busy || model.source != nil)
+            .disabled(model.busy || model.source != nil || batch.running)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -263,7 +268,7 @@ struct HomeView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(model.busy || model.source != nil)
+                .disabled(model.busy || model.source != nil || batch.running)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Xử lý cục bộ • chỉ lưu bản sao", systemImage: "wifi.slash")

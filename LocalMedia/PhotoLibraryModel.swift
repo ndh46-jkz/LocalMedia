@@ -2,6 +2,7 @@ import SwiftUI
 @preconcurrency import Photos
 import PhotosUI
 import UIKit
+import Combine
 
 enum LibraryFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "all"
@@ -74,6 +75,68 @@ struct ThumbnailTickets {
     @Published var visibleItems: [PhotoChoice] = []
     @Published var totalCount: Int = 0
     @Published var isLoading = false
+    @Published var compressionFilter = GalleryCompressionFilter(rawValue: UserDefaults.standard.string(forKey: "gallery.compression") ?? "all") ?? .all
+    @Published var sortOrder = GallerySort(rawValue: UserDefaults.standard.string(forKey: "gallery.sort") ?? "newest") ?? .newest
+    @Published var albumMedia: BatchMedia = .both
+    @Published var measuringSizes = false
+    @Published var sizeMessage: String?
+    private(set) var scopeIDs: [String] = []
+    private(set) var orderedIDs: [String] = []
+    private var indexObserver: AnyCancellable?
+    private var selecting = false, deferredReload = false
+    init() {
+        indexObserver = CompressionIndex.shared.$records.dropFirst().sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.selecting { self.deferredReload = true } else { self.reloadCurrentFilter() }
+            }
+        }
+    }
+    func setSelecting(_ value: Bool) {
+        selecting = value
+        if !value && deferredReload { deferredReload = false; reloadCurrentFilter() }
+    }
+    func selectCompression(_ value: GalleryCompressionFilter) {
+        compressionFilter = value; UserDefaults.standard.set(value.rawValue, forKey: "gallery.compression"); reloadCurrentFilter()
+    }
+    func selectSort(_ value: GallerySort) {
+        sortOrder = value; UserDefaults.standard.set(value.rawValue, forKey: "gallery.sort"); reloadCurrentFilter()
+    }
+    func choices(for ids: [String]) -> [PhotoChoice] {
+        let fetch = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var assets = [String: PHAsset]()
+        fetch.enumerateObjects { asset, _, _ in assets[asset.localIdentifier] = asset }
+        return ids.compactMap { assets[$0].map(PhotoChoice.init) }
+    }
+    func snapshotIDs(selected: [String]? = nil, uncompressedOnly: Bool = false, media: BatchMedia = .both) -> [String] {
+        let ids = selected ?? scopeIDs
+        let fetch = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var allowed = Set<String>()
+        fetch.enumerateObjects { asset, _, _ in
+            if (asset.mediaType == .image || asset.mediaType == .video), media.accepts(video: asset.mediaType == .video), !uncompressedOnly || CompressionIndex.shared.record(for: asset)?.preset == nil { allowed.insert(asset.localIdentifier) }
+        }
+        return ids.filter { allowed.contains($0) }
+    }
+    func measureSizes(_ ids: [String]) {
+        guard !measuringSizes else { return }; measuringSizes = true
+        Task {
+            let storage = JobStorage()
+            for (i, id) in ids.enumerated() {
+                guard UIApplication.shared.applicationState == .active else { break }
+                guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { continue }
+                do {
+                    let job = try storage.make(); defer { try? storage.clean(job) }
+                    let (bytes, marker) = try await Task.detached {
+                        let url = try PhotosAdapter.stage(PhotoChoice(asset: asset), dir: job, stop: StopFlag()) // No cloud download for sorting.
+                        return (try StagingFile.currentSize(url), await CompressionMarker.read(url))
+                    }.value
+                    CompressionIndex.shared.update(id: id, bytes: bytes, modified: asset.modificationDate, preset: marker)
+                } catch { /* Unknown remains unknown, including cloud-only originals. */ }
+                sizeMessage = "Đã kiểm tra cục bộ \(i + 1)/\(ids.count); mục chưa biết nằm cuối khi xếp dung lượng."
+            }
+            measuringSizes = false
+        }
+    }
     /// Incremented whenever library permissions or contents change (including limited -> limited).
     @Published var libraryRevision: Int = 0
 
@@ -150,6 +213,14 @@ struct ThumbnailTickets {
     }
 
     func handleLibraryUpdated() {
+        if selecting { cancelAllThumbnails(clearCache: true); deferredReload = true; libraryRevision += 1; return }
+        let ids = Array(CompressionIndex.shared.records.keys)
+        if !ids.isEmpty {
+            let fetch = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+            var versions = [String: Date?]()
+            fetch.enumerateObjects { asset, _, _ in versions[asset.localIdentifier] = .some(asset.modificationDate) }
+            CompressionIndex.shared.reconcile(versions, fullAccess: authorization == .authorized)
+        }
         thumbnailCache.removeAllObjects()
         if filter == .albums {
             loadAlbums()
@@ -208,6 +279,7 @@ struct ThumbnailTickets {
 
     func closeAlbum() {
         selectedAlbum = nil
+        scopeIDs = []; orderedIDs = []
         cancelAllThumbnails()
         visibleItems = []
         totalCount = 0
@@ -220,6 +292,7 @@ struct ThumbnailTickets {
             clearData()
             return
         }
+        if filter == .albums && selectedAlbum == nil { scopeIDs = []; orderedIDs = []; visibleItems = []; totalCount = 0; loadedCount = 0; return }
         isLoading = true
         cancelAllThumbnails()
 
@@ -243,26 +316,28 @@ struct ThumbnailTickets {
             }
         }
 
-        fetchResult = result
-        totalCount = result.count
+        scopeIDs = []
+        var entries = [GalleryItemInfo]()
+        result.enumerateObjects { asset, _, _ in
+            guard asset.mediaType == .image || asset.mediaType == .video else { return }
+            if self.selectedAlbum != nil && !self.albumMedia.accepts(video: asset.mediaType == .video) { return }
+            self.scopeIDs.append(asset.localIdentifier)
+            let record = CompressionIndex.shared.record(for: asset)
+            entries.append(GalleryItemInfo(id: asset.localIdentifier, date: asset.creationDate, bytes: record?.bytes, preset: record?.preset))
+        }
+        orderedIDs = GalleryOrdering.ordered(entries, filter: compressionFilter, sort: sortOrder)
+        fetchResult = nil
+        totalCount = orderedIDs.count
         let desired = min(totalCount, max(pageSize, loadedCount))
-        loadedCount = 0
-        visibleItems = []
+        loadedCount = 0; visibleItems = []
         while loadedCount < desired { loadNextPage() }
         isLoading = false
     }
-
     func loadNextPage() {
-        guard let fetchResult, loadedCount < totalCount else { return }
-        let nextEnd = min(totalCount, loadedCount + pageSize)
-        var batch: [PhotoChoice] = []
-        batch.reserveCapacity(nextEnd - loadedCount)
-        for index in loadedCount..<nextEnd {
-            let asset = fetchResult.object(at: index)
-            batch.append(PhotoChoice(asset: asset))
-        }
-        loadedCount = nextEnd
-        visibleItems.append(contentsOf: batch)
+        guard loadedCount < totalCount else { return }
+        let next = min(totalCount, loadedCount + pageSize)
+        visibleItems += choices(for: Array(orderedIDs[loadedCount..<next]))
+        loadedCount = next
     }
 
     func loadAlbums() {
@@ -395,6 +470,7 @@ struct ThumbnailTickets {
     private func clearData() {
         cancelAllThumbnails(clearCache: true)
         fetchResult = nil
+        scopeIDs = []; orderedIDs = []
         visibleItems = []
         albums = []
         selectedAlbum = nil

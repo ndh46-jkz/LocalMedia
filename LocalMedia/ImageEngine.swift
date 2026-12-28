@@ -3,7 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import CoreGraphics
 
-enum ImageOutputFormat: String, CaseIterable, Identifiable, Sendable {
+enum ImageOutputFormat: String, CaseIterable, Identifiable, Codable, Sendable {
     case automatic, original, heic, jpeg
     var id: String { rawValue }
     var titleVI: String { switch self { case .automatic: "Tự động"; case .original: "Giữ định dạng gốc"; case .heic: "HEIC"; case .jpeg: "JPEG" } }
@@ -24,6 +24,10 @@ struct MediaResult: Sendable {
     var technicalNotes: [String] = []
     var inputFormat: String? = nil
     var sourceDigest: String? = nil
+    var usedPreset: Preset = .balanced
+    var minimumSavings: Int = 30
+    var assessment: SavingsAssessment { SavingsAssessment(source: sourceBytes, output: outputBytes, threshold: minimumSavings) }
+    var meetsThreshold: Bool { assessment.status == .meets }
     var comparisonFields: [MetadataField] { fields + evidence }
     var requiresWarningAcknowledgment: Bool { PracticalMetadataPolicy.needsAcknowledgment(fields: comparisonFields, hasSavings: hasSavings) }
     var hasSavings: Bool { Planner.hasSavings(source: sourceBytes, output: outputBytes) }
@@ -106,6 +110,7 @@ enum ImageEngine {
         for (group, keys) in allowed {
             if let dictionary = info.properties[group] as? [String: Any] { properties[group] = dictionary.filter { keys.contains($0.key) } }
         }
+        properties[kCGImagePropertyIPTCDictionary as String] = [kCGImagePropertyIPTCKeywords as String: [CompressionMarker.value(preset)]]
         CGImageDestinationAddImage(dst, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(dst) else { throw MediaFailure.invalid("Image finalization failed") }
         try stop.check()

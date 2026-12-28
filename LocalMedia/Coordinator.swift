@@ -19,7 +19,9 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     @Published var pending = [PendingSource]()
     @Published var warningAcknowledged = false
     @Published var exportAttempted = false
-    @Published var preset: Preset = .balanced
+    @Published var preset: Preset = .balanced {
+        didSet { if let source { CompressionPreferences.shared.setPreset(preset, video: ["mov", "mp4"].contains(source.pathExtension)) } }
+    }
     @Published var hint: ContentHint = .auto
     @Published var imageOutputFormat: ImageOutputFormat = .automatic
     @Published var activePresetUsed: Preset?
@@ -27,7 +29,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     @Published var lastSavedMessage: String?
     @Published var photosSaveSummary: String?
     @Published var cloudChoice: PhotoChoice?
-    @Published var downloadWiFiOnly = true
+    @Published var downloadWiFiOnly = UserDefaults.standard.object(forKey: "download.wifiOnly") as? Bool ?? true { didSet { UserDefaults.standard.set(downloadWiFiOnly, forKey: "download.wifiOnly") } }
     @Published var downloadProgress: Double?
     @Published var replacementCopies: [VerifiedPhotoCopy] = []
 
@@ -165,7 +167,9 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                 do {
                     let staged = try await Task.detached { try FilesAdapter.stage(url, dir: job, stop: flag, scopeAlreadyHeld: lease.acquired) }.value
                     source = staged
+                    preset = CompressionPreferences.shared.lastPreset(video: ["mov", "mp4"].contains(staged.pathExtension))
                     sourceDescription = sourceBase
+                    if let item = choice, CompressionIndex.shared.record(for: item.asset)?.preset != nil { sourceDescription = (sourceDescription ?? "") + " · Đã nén LocalMedia; cân nhắc khi nén lại" }
                     phase = .readyToCompress
                     stage = "Đã sẵn sàng. Chọn mức nén rồi bấm Bắt đầu nén."
                 } catch {
@@ -212,6 +216,9 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                         })
                     }.value
                     source = staged
+                    preset = CompressionPreferences.shared.lastPreset(video: ["mov", "mp4"].contains(staged.pathExtension))
+                    let marker = await CompressionMarker.read(staged)
+                    CompressionIndex.shared.update(id: item.id, bytes: try StagingFile.currentSize(staged), modified: item.asset.modificationDate, preset: marker)
                     let mediaLabel = item.asset.mediaType == .video ? "Video" : "Ảnh"
                     let dim = UIFormat.dimensions(width: item.asset.pixelWidth, height: item.asset.pixelHeight)
                     if item.asset.mediaType == .video {
@@ -219,6 +226,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     } else {
                         sourceDescription = "\(mediaLabel) · \(dim)"
                     }
+                    if let item = choice, CompressionIndex.shared.record(for: item.asset)?.preset != nil { sourceDescription = (sourceDescription ?? "") + " · Đã nén LocalMedia; cân nhắc khi nén lại" }
                     phase = .readyToCompress
                     stage = "Đã sẵn sàng. Chọn mức nén rồi bấm Bắt đầu nén."
                 } catch {
@@ -304,6 +312,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         friendlyError = nil
         UIApplication.shared.isIdleTimerDisabled = true
         let flag = stop, chosenPreset = preset, chosenHint = hint, storage = storage, imageFormat = imageOutputFormat
+        let threshold = CompressionPreferences.shared.threshold(preset)
         let started = Date()
         phase = .inspecting
         stage = "Đang kiểm tra, lập kế hoạch và nén…"
@@ -347,17 +356,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     }
 
                     try storage.state(dir, "encoding")
-                    let before = try JobStorage.hash(source, stop: flag)
-                    var output: MediaResult
-                    if isImage {
-                        output = try ImageEngine.run(source: source, dir: dir, preset: chosenPreset, stop: flag, format: imageFormat)
-                    } else {
-                        output = try await VideoEngine.run(source: source, dir: dir, info: videoInfo!, plan: videoPlan!, stop: flag)
-                    }
-                    guard try JobStorage.hash(source, stop: flag) == before else {
-                        throw MediaFailure.invalid("Source immutability validation failed")
-                    }
-                    output.sourceDigest = before
+                    let output = try await CompressionJob.run(source: source, dir: dir, preset: chosenPreset, threshold: threshold, hint: chosenHint, format: imageFormat, stop: flag, videoInfo: videoInfo, videoPlan: videoPlan)
                     try storage.state(dir, "ready")
                     return (output, planSummary, planText)
                 }.value
@@ -452,6 +451,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         busy = true
         UIApplication.shared.isIdleTimerDisabled = true
         let flag = stop, preset = preset, hint = hint, storage = storage, imageFormat = imageOutputFormat
+        let threshold = CompressionPreferences.shared.threshold(preset)
         let started = Date()
         phase = .encoding
         friendlyError = nil
@@ -460,19 +460,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
             do {
                 let encoded = try await Task.detached {
                     try storage.state(dir, "encoding")
-                    let before = try JobStorage.hash(source, stop: flag)
-                    var result: MediaResult
-                    if CGImageSourceCreateWithURL(source as CFURL, nil) != nil {
-                        result = try ImageEngine.run(source: source, dir: dir, preset: preset, stop: flag, format: imageFormat)
-                    } else {
-                        let info = try await VideoEngine.inspect(source, stop: flag)
-                        let plan = try Planner.video(info.facts, preset: preset, hint: hint)
-                        result = try await VideoEngine.run(source: source, dir: dir, info: info, plan: plan, stop: flag)
-                    }
-                    guard try JobStorage.hash(source, stop: flag) == before else {
-                        throw MediaFailure.invalid("Source immutability validation failed")
-                    }
-                    result.sourceDigest = before
+                    let result = try await CompressionJob.run(source: source, dir: dir, preset: preset, threshold: threshold, hint: hint, format: imageFormat, stop: flag)
                     try storage.state(dir, "ready")
                     return result
                 }.value
@@ -519,7 +507,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     }
     func savePhotos(replacing: Bool = false) {
         guard !busy, !exportAttempted, let result, result.hasSavings, let dir,
-              !replacing || choice != nil,
+              !replacing || (choice != nil && result.meetsThreshold),
               warningAcknowledged || !result.requiresWarningAcknowledgment else { return }
         busy = true; exportAttempted = true; phase = .saving; friendlyError = nil
         stage = "Đang lưu bản nén vào Ảnh…"
@@ -528,6 +516,9 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                 let outcome = try await PhotosAdapter.save(result, original: choice, dir: dir, storage: storage, basename: sourceBase)
                 stage = outcome.message; photosSaveSummary = outcome.message
                 if outcome.verified {
+                    if let id = outcome.destinationID, let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject {
+                        CompressionIndex.shared.update(id: id, bytes: result.outputBytes, modified: asset.modificationDate, preset: result.usedPreset)
+                    }
                     if replacing, let copy = outcome.copy {
                         replacementCopies.removeAll { $0.sourceID == copy.sourceID }
                         phase = .inspecting; stage = "Đang xác minh lại trước khi thay thế…"

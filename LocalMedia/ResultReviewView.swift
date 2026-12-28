@@ -70,7 +70,7 @@ struct ResultReviewView: View {
     private var savingsHeroCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             if result.hasSavings {
-                Label("Đã nén xong — nên kiểm tra trước khi lưu", systemImage: "checkmark.circle.fill")
+                Label(result.meetsThreshold ? "Đã nén xong — nên kiểm tra trước khi lưu" : "Mức tiết kiệm thấp — nên giữ bản gốc", systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.green)
             } else {
@@ -78,7 +78,7 @@ struct ResultReviewView: View {
                     Label("Nên giữ bản gốc (chưa giảm đáng kể)", systemImage: "info.circle.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.orange)
-                    Text("Mức giảm chưa đạt ngưỡng tối thiểu của P1 (ít nhất 5% và 4 KB). Tạo thêm bản sao sẽ không tiết kiệm dung lượng đáng kể.")
+                    Text("Đầu ra không nhỏ hơn nguồn hoặc chưa xác định được dung lượng. Nên bỏ qua.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -279,6 +279,10 @@ struct ResultReviewView: View {
 
     private var actionButtons: some View {
         VStack(spacing: 10) {
+            Text("Ngưỡng của kết quả này: \(result.minimumSavings)%").font(.caption)
+            if result.hasSavings && !result.meetsThreshold {
+                Button("Bỏ qua — nên giữ bản gốc") { onDismiss() }.buttonStyle(.borderedProminent)
+            }
             if model.busy {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -300,7 +304,7 @@ struct ResultReviewView: View {
             .controlSize(.large)
             .disabled(!result.hasSavings || (result.requiresWarningAcknowledgment && !model.warningAcknowledged) || model.busy || model.exportAttempted)
 
-            if model.choice != nil {
+            if model.choice != nil && result.meetsThreshold {
                 Button(role: .destructive) { confirmReplacement = true } label: {
                     Label("Thay thế bản gốc", systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity)
                 }.buttonStyle(.bordered).controlSize(.large)
