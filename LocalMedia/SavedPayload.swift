@@ -44,6 +44,7 @@ enum SavedPayload {
         while true {
             let found = try autoreleasepool { () throws -> Bool in
                 guard let sample = output.copyNextSampleBuffer() else { return false }
+                if CMSampleBufferGetNumSamples(sample) == 0 { return true }
                 guard let block = CMSampleBufferGetDataBuffer(sample) else { throw MediaFailure.invalid("Saved packet unavailable") }
                 let length = CMBlockBufferGetDataLength(block)
                 for offset in stride(from:0,to:length,by:65536) {

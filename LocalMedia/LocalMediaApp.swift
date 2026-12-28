@@ -200,6 +200,7 @@ struct HomeView: View {
                 MediaBrowserView(
                     library: library,
                     pendingCount: model.pending.count,
+                    manualBusy: model.busy,
                     batch: batch,
                     onQueue: { items in
                         model.enqueue(items.map { .photo($0) })
@@ -235,7 +236,7 @@ struct HomeView: View {
             }
             .font(.caption.weight(.semibold))
             .buttonStyle(.borderedProminent)
-            .disabled(model.busy || model.source != nil)
+            .disabled(model.busy || model.source != nil || batch.running)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -266,7 +267,7 @@ struct HomeView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(model.busy || model.source != nil)
+                .disabled(model.busy || model.source != nil || batch.running)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Xử lý cục bộ • chỉ lưu bản sao", systemImage: "wifi.slash")

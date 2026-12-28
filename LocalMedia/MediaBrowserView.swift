@@ -5,6 +5,7 @@ import UIKit
 struct MediaBrowserView: View {
     @ObservedObject var library: PhotoLibraryModel
     let pendingCount: Int
+    var manualBusy = false
     @ObservedObject var batch: AutomaticBatch
     let onQueue: ([PhotoChoice]) -> Void
 
@@ -33,7 +34,7 @@ struct MediaBrowserView: View {
             HStack {
                 Button("Chọn tất cả") { selectedIDs = library.orderedIDs; selectedMap = Dictionary(uniqueKeysWithValues: selectedIDs.map { ($0, true) }); library.setSelecting(true) }
                 Button("Bỏ chọn tất cả") { clearSelection() }
-                NavigationLink("Nén tự động") { AutomaticBatchView(batch: batch, library: library, selected: selectedIDs) }
+                NavigationLink("Nén tự động") { AutomaticBatchView(batch: batch, library: library, selected: selectedIDs) }.disabled(manualBusy || library.measuringSizes)
             }.font(.caption).padding(6)
             Text("Chưa nén = chưa được LocalMedia nhận diện. Dung lượng chỉ có khi đã đọc thực tế; mục chưa biết ở cuối.").font(.caption2).foregroundStyle(.secondary)
             if library.selectedAlbum != nil {
@@ -292,7 +293,7 @@ struct MediaBrowserView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Button("Đọc dung lượng cục bộ") { library.measureSizes(selectedIDs) }.disabled(library.measuringSizes)
+            Button("Đọc dung lượng cục bộ") { library.measureSizes(selectedIDs) }.disabled(library.measuringSizes || batch.running || manualBusy)
             Spacer()
             Button("Bỏ chọn") {
                 clearSelection()
@@ -310,6 +311,7 @@ struct MediaBrowserView: View {
                     .font(.subheadline.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
+            .disabled(batch.running || manualBusy || library.measuringSizes)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)

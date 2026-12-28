@@ -137,6 +137,7 @@ enum BatchWork {
         recoveryChoice = false; running = true; pauseRequested = false; endRequested = false
         UIApplication.shared.isIdleTimerDisabled = true
         Task {
+            guard await checkpointOrPause() else { running = false; UIApplication.shared.isIdleTimerDisabled = false; return }
             await reconcileUncertainSaves()
             while !pauseRequested {
                 guard UIApplication.shared.applicationState == .active else { pauseRequested = true; break }
