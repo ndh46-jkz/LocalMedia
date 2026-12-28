@@ -107,6 +107,13 @@ final class BatchTrackingTests: XCTestCase {
         XCTAssertEqual(GalleryOrdering.ordered(rows, filter:.all, sort:.largest), ["large","small","unknown"])
         XCTAssertEqual(GalleryOrdering.ordered(rows, filter:.all, sort:.smallest), ["small","large","unknown"])
         XCTAssertEqual(GalleryOrdering.ordered(rows, filter:.compressed, sort:.largest), ["small"])
+        let large = (0..<5000).map { GalleryItemInfo(id:String($0),date:nil,bytes:$0 % 3 == 0 ? nil : Int64($0 + 1),preset:nil) }
+        let ordered = GalleryOrdering.ordered(large,filter:.all,sort:.largest)
+        XCTAssertEqual(ordered.count,5000)
+        let knownCount = large.filter { $0.bytes != nil }.count
+        let known = Set(large.filter { $0.bytes != nil }.map(\.id))
+        XCTAssertTrue(ordered.prefix(knownCount).allSatisfy { known.contains($0) })
+        XCTAssertTrue(ordered.dropFirst(knownCount).allSatisfy { !known.contains($0) })
     }
     @MainActor func testPreferencesPersistAndSessionConfigurationIsFrozen() async {
         let suite = "LocalMedia-test-" + UUID().uuidString

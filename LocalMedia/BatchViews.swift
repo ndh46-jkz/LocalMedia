@@ -33,6 +33,7 @@ struct AutomaticBatchView: View {
     @State private var chosen = Set<String>()
     var body: some View {
         Form {
+            if batch.session == nil, let message = batch.message { Text(message) }
             if let session = batch.session {
                 Section("Phiên \(session.configuration.preset.displayNameVI) · ngưỡng \(session.configuration.threshold)%") {
                     ProgressView(value: Double(session.processed), total: Double(max(1, session.items.count)))
