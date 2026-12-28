@@ -56,6 +56,9 @@ enum PhotosAdapter {
             request.location = original?.asset.location
             request.isFavorite = original?.asset.isFavorite ?? false
             pending.identifier = request.placeholderForCreatedAsset?.localIdentifier
+            // Destination identifier only, stored privately while commit is uncertain.
+            // Recovery never automatically repeats the creation request.
+            try? storage.state(dir, "exporting", destinationID: pending.identifier)
         }
         guard let id = pending.identifier,
               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {

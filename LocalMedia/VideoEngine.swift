@@ -95,8 +95,10 @@ enum VideoEngine {
               [t.a, t.b, t.c, t.d].allSatisfy({ abs($0.rounded() - $0) < 0.001 }),
               Int(size.width) % 2 == 0, Int(size.height) % 2 == 0 else { throw MediaFailure.unsupported("Unsupported geometry or transform") }
         for track in tracks {
-            guard track.segments.count == 1, let segment = track.segments.first, !segment.isEmpty,
-                  abs(segment.timeMapping.source.duration.seconds - segment.timeMapping.target.duration.seconds) < 0.0001 else { throw MediaFailure.unsupported("Complex edit timeline") }
+            let media = track.segments.filter { !$0.isEmpty }
+            guard media.count == 1, let segment = media.first,
+                  abs(segment.timeMapping.source.duration.seconds - segment.timeMapping.target.duration.seconds) < 0.0001,
+                  track.segments.filter({ $0.isEmpty }).allSatisfy({ CMTimeRangeGetEnd($0.timeMapping.target) <= segment.timeMapping.target.start }) else { throw MediaFailure.unsupported("Complex edit timeline") }
         }
         if let a {
             guard let raw = a.formatDescriptions.first else { throw MediaFailure.unsupported("Missing audio format") }

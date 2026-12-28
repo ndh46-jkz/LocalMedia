@@ -96,6 +96,23 @@ final class LocalMediaTests: XCTestCase {
         try local.write(to: url)
         XCTAssertNoThrow(try ContainerGate.verify(url))
     }
+    func testNativeCancellationKeepsSourceAndScopedCleanup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try storage.make(), source = root.appendingPathComponent("fixture.mov")
+        try await makeVideo(source, points: Array(0..<60), rotated: false)
+        let before = try JobStorage.hash(source, stop: StopFlag())
+        let info = try VideoEngine.inspect(source), flag = StopFlag()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) { flag.cancel() }
+        do {
+            _ = try VideoEngine.run(source: source, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .auto), stop: flag)
+            XCTFail("Cancellation must not produce a ready export")
+        } catch MediaFailure.cancelled { }
+        try storage.clean(dir)
+        XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+    }
     func testVFRPortraitAndAACOffsetRoundTrip() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let storage = JobStorage(root: root)

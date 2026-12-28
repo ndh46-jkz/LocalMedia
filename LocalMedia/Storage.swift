@@ -6,6 +6,7 @@ struct Journal: Codable {
     var version = 1
     let id: UUID
     var state: String
+    var destinationID: String? = nil
 }
 final class JobStorage: @unchecked Sendable {
     let root: URL
@@ -24,9 +25,9 @@ final class JobStorage: @unchecked Sendable {
         try state(owned, "inspecting")
         return owned
     }
-    func state(_ dir: URL, _ state: String) throws {
+    func state(_ dir: URL, _ state: String, destinationID: String? = nil) throws {
         guard let id = UUID(uuidString: dir.lastPathComponent), isOwnedPath(dir) else { throw MediaFailure.invalid("Invalid job ownership") }
-        try JSONEncoder().encode(Journal(id: id, state: state)).write(to: dir.appendingPathComponent("journal.json"), options: .atomic)
+        try JSONEncoder().encode(Journal(id: id, state: state, destinationID: destinationID)).write(to: dir.appendingPathComponent("journal.json"), options: .atomic)
     }
     func isOwnedPath(_ dir: URL) -> Bool {
         dir.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL &&
