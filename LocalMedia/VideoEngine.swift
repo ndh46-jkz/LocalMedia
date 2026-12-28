@@ -211,28 +211,37 @@ enum VideoEngine {
         guard reader.startReading() else { throw MediaFailure.invalid("Full decode start failed") }
         defer { if reader.status == .reading { reader.cancelReading() } }
         var timeline = Timeline()
+        var pendingTime: Double?
+        func recordDuration(_ start: Double, _ duration: Double) throws {
+            guard duration.isFinite, duration > 0 else { throw MediaFailure.invalid("Invalid decoded duration") }
+            if timeline.end.isFinite { timeline.maxGap = max(timeline.maxGap, start - timeline.end) }
+            timeline.totalDuration += duration
+            timeline.packet = max(timeline.packet, duration)
+            timeline.end = max(timeline.end, start + duration)
+        }
         while true {
             try stop.check()
             let found: Bool = try autoreleasepool {
                 guard let sample = output.copyNextSampleBuffer() else { return false }
                 let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
                 let duration = CMSampleBufferGetDuration(sample).seconds
-                guard CMSampleBufferDataIsReady(sample), time.isFinite, duration.isFinite, duration >= 0,
+                guard CMSampleBufferDataIsReady(sample), time.isFinite,
                       track.mediaType != .video || CMSampleBufferGetImageBuffer(sample) != nil else { throw MediaFailure.invalid("Invalid decoded sample") }
-                if timeline.end.isFinite { timeline.maxGap = max(timeline.maxGap, time - timeline.end) }
-                timeline.totalDuration += duration
-                // Decoded presentation-order timestamps, quantized to milliseconds.
-                // This is deliberately strict: unsupported retiming fails closed.
+                if let previous = pendingTime { try recordDuration(previous, time - previous); pendingTime = nil }
+                if duration.isFinite && duration > 0 { try recordDuration(time, duration) }
+                else if track.mediaType == .video { pendingTime = time }
+                else { throw MediaFailure.invalid("Audio packet duration unavailable") }
+                // Some decoders omit video duration; derive it from the next PTS,
+                // with the final sample bounded by the declared track time range.
                 let milliseconds = Int64((time * 1000).rounded())
                 timeline.timestampDigest = (timeline.timestampDigest ^ UInt64(bitPattern: milliseconds)) &* 1099511628211
                 timeline.first = min(timeline.first, time)
-                timeline.end = max(timeline.end, time + duration)
-                timeline.packet = max(timeline.packet, duration)
                 timeline.count += 1
                 return true
             }
             if !found { break }
         }
+        if let final = pendingTime { try recordDuration(final, CMTimeRangeGetEnd(track.timeRange).seconds - final) }
         guard reader.status == .completed, timeline.count > 0 else { throw MediaFailure.invalid("Full streaming decode incomplete") }
         return timeline
     }
