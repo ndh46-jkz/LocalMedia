@@ -93,6 +93,25 @@ final class VideoStabilizationTests: XCTestCase {
         XCTAssertFalse(PhotoCloudPolicy.wifiAllowed(satisfied: true, wifi: true, expensive: true))
         XCTAssertTrue(PhotoCloudPolicy.wifiAllowed(satisfied: true, wifi: true, expensive: false))
     }
+    func testRoutePolicyFailureCancelsAndDrainsBeforeFinalizingStaging() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), storage = JobStorage(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: storage.root) }
+        let job = try storage.make(), route = StopFlag()
+        do {
+            _ = try await Task.detached {
+                try PhotoResourceCopy.stage(in: job, expectedVideo: true, stop: StopFlag(), facts: StructureDiagnostic(), accessCheck: {
+                    do { try route.check() }
+                    catch { throw ImportDiagnostics.issue("P_WIFI_REQUIRED", stage: "photos.download_route", reason: "test route lost") }
+                }) { receive, complete in
+                    receive(Data([0,0,0,16])); route.cancel()
+                    return { complete(NSError(domain: PHPhotosErrorDomain, code: PHPhotosError.Code.userCancelled.rawValue)) }
+                }
+            }.value
+            XCTFail("Route failure must prevent staging finalization")
+        } catch let issue as CompatibilityIssue { XCTAssertEqual(issue.code, "P_WIFI_REQUIRED") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: job.appendingPathComponent("source.mov").path))
+        try storage.clean(job)
+    }
     func testDownloadCancellationDrainsCompletionBeforeCleanup() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), storage = JobStorage(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: storage.root) }

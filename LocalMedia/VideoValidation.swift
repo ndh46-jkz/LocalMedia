@@ -6,7 +6,7 @@ import CryptoKit
 
 /// P1 never changes geometry or cadence. Keep this contract next to the actual writer settings.
 struct VideoTransformation: Codable, Sendable {
-    var video = "HEVC; preserve every presentation frame and VFR PTS"
+    var video = "HEVC without output frame reordering; preserve every presentation frame and VFR PTS"
     var audio = "AAC compressed passthrough; compare decoded PCM frames, not buffer packets"
     var origin = "source timestamps; common zero session; explicit source essence end"
     var changesFPS = false
@@ -93,7 +93,9 @@ enum VideoValidation {
         }
     }
     private static func metadata(source: AVAsset, a: AVAssetTrack, output: AVAsset, b: AVAssetTrack, stop: StopFlag) throws {
-        let ar = try AVAssetReader(asset: source), br = try AVAssetReader(asset: output)
+        let ar: AVAssetReader, br: AVAssetReader
+        do { ar = try AVAssetReader(asset: source); br = try AVAssetReader(asset: output) }
+        catch { throw issue(side: "comparison.metadata", check: "metadata_create", expected: "readback readers", actual: "native initialization failed", error: error) }
         let ao = AVAssetReaderTrackOutput(track: a, outputSettings: nil), bo = AVAssetReaderTrackOutput(track: b, outputSettings: nil)
         ar.add(ao); br.add(bo)
         let aa = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: ao), ba = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: bo)
@@ -129,7 +131,8 @@ final class DecodeCursor {
     var pcmDigest: Data { Data(pcmHasher.finalize()) }
     init(asset: AVAsset, track: AVAssetTrack, side: String, stop: StopFlag) throws {
         self.track = track; self.side = side; self.stop = stop
-        reader = try AVAssetReader(asset: asset)
+        do { reader = try AVAssetReader(asset: asset) }
+        catch { throw VideoValidation.issue(side: side, check: "reader_create", expected: "full-decode reader", actual: "native initialization failed", error: error) }
         let settings: [String: Any] = track.mediaType == .video ? [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] : [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMIsFloatKey: true, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false]
         output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         output.alwaysCopiesSampleData = false
@@ -171,7 +174,9 @@ final class DecodeCursor {
                 func trimmed(_ key: CFString) -> Int {
                     guard let dictionary = CMGetAttachment(sample, key: key, attachmentModeOut: nil) as? [String: Any] else { return 0 }
                     let seconds = CMTimeMakeFromDictionary(dictionary as CFDictionary).seconds
-                    return seconds.isFinite && seconds > 0 ? Int((seconds * asbd.mSampleRate).rounded()) : 0
+                    guard seconds.isFinite, seconds > 0 else { return 0 }
+                    guard seconds <= (Double(rawFrames) + 1) / asbd.mSampleRate else { return rawFrames + 1 }
+                    return Int((seconds * asbd.mSampleRate).rounded())
                 }
                 let startTrim = trimmed(kCMSampleBufferAttachmentKey_TrimDurationAtStart), endTrim = trimmed(kCMSampleBufferAttachmentKey_TrimDurationAtEnd)
                 let frames = rawFrames - startTrim - endTrim

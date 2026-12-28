@@ -1,7 +1,7 @@
 # Camera & Screen Recording Stabilization — DEVICE_PENDING
 
 Baseline: `9cf4dded859ca8d403a651da48f26b1bed6f677b` (latest remote at task start).
-Branch: `fix/video-stabilization`. Vietnamese Gemini UI, gallery, image presets and
+Branch: `fix/video-stabilization`. Version 0.1.3 (build 4). Vietnamese Gemini UI, gallery, image presets and
 Files picker are retained. Files opening issue remains HOLD. No MiniCC changes.
 Current iCloud policy is [MASTER_POLICY_AMENDMENT.md](MASTER_POLICY_AMENDMENT.md),
 superseding the conflicting no-download clauses in the uploaded Master documents.
@@ -44,8 +44,9 @@ the user's screen clip.
 The encoder also left the last VFR frame's duration to writer inference. endSession
 alone does not extend an inferred last sample. It now uses one-frame lookahead to
 write each decoded video sample duration from the next PTS, or from the source video
-track endpoint for the final frame. It also uses source video mediaTimeScale and
-explicitly ends the common session at the source video/audio essence endpoint. All tracks retain source timestamps and offsets;
+track endpoint for the final frame. Output frame reordering is disabled so the native encoder/writer keeps the final
+presentation interval; source B-frames are still fully decoded in presentation order.
+The writer uses source video mediaTimeScale and explicitly ends the common session at the source video/audio essence endpoint. All tracks retain source timestamps and offsets;
 no independent rebasing, FPS limiting, resizing or silent audio removal is performed.
 
 Full pixel/PCM decode remains mandatory for BOTH source and output. For the actual
@@ -60,7 +61,11 @@ AAC remains compressed passthrough. Validation counts per-channel decoded PCM fr
 checks sample rate/channels, PCM continuity, endpoints and exact canonical interleaved
 PCM bytes via a bounded streaming fingerprint. Fingerprints/content are not logged.
 Buffer packet counts are diagnostic only. Priming/padding are resolved by AVFoundation's
-full PCM decode and track edit ranges; a real change in audible frames is blocked,
+full PCM decode, output presentation timestamps, explicit trim attachments and track
+edit ranges. Only the declared audible PCM window is counted/compared; priming/padding
+bytes are excluded rather than excused by a packet tolerance. Video timings already
+map source edits, so their original trim attachments are removed after constructing
+the new display intervals to avoid applying trims twice. A real change in audible frames is blocked,
 not hidden behind a whole-AAC-packet tolerance. One PCM frame plus time quantization
 bounds decoded-boundary/continuity rounding. A future FPS-changing or audio-transcoding
 plan must implement a different explicit validation contract; none exists in this P1.

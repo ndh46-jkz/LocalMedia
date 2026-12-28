@@ -24,8 +24,6 @@ final class Pump: @unchecked Sendable {
     var failure: Error?
     var pending: CMSampleBuffer?
     let videoEnd: CMTime?
-    var sentEndMarker = false
-    var videoFormat: CMFormatDescription?
     init(input: AVAssetWriterInput, output: AVAssetReaderTrackOutput, stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter, group: DispatchGroup, videoEnd: CMTime? = nil) {
         self.videoEnd = videoEnd
         self.input = input; self.output = output; self.stop = stop; self.reader = reader; self.writer = writer; self.group = group
@@ -33,19 +31,7 @@ final class Pump: @unchecked Sendable {
     private func nextSample() throws -> CMSampleBuffer? {
         guard let videoEnd else { return output.copyNextSampleBuffer() }
         let current = pending ?? output.copyNextSampleBuffer()
-        guard let current else {
-            guard !sentEndMarker, let videoFormat else { return nil }
-            sentEndMarker = true
-            // Documented writer marker supplies the final non-audio duration; endSession
-            // alone is not a substitute, and compressed encoder output may omit duration.
-            var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: videoEnd, decodeTimeStamp: videoEnd)
-            var marker: CMSampleBuffer?
-            let status = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: nil, formatDescription: videoFormat, sampleCount: 0, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &marker)
-            guard status == noErr, let marker else { throw VideoValidation.issue(side: "encode.video", check: "tail_marker", expected: "end-duration marker", actual: "OSStatus \(status)") }
-            CMSetAttachment(marker, key: kCMSampleBufferAttachmentKey_EndsPreviousSampleDuration, value: kCFBooleanTrue, attachmentMode: kCMAttachmentMode_ShouldPropagate)
-            return marker
-        }
-        videoFormat = CMSampleBufferGetFormatDescription(current)
+        guard let current else { return nil }
         // One-frame lookahead bounds memory and makes the last VFR duration explicit.
         let next = output.copyNextSampleBuffer()
         pending = next
@@ -304,14 +290,16 @@ enum VideoEngine {
         let sourceBytes = try JobStorage.size(source)
         try JobStorage.budget(at: dir, bytes: try Planner.diskRequired(stage: 0, output: max(sourceBytes, plan.estimatedBytes), destinationCopy: true))
         let partial = dir.appendingPathComponent("output.partial.\(info.fileType == .mov ? "mov" : "mp4")")
-        let reader = try AVAssetReader(asset: info.asset), writer = try AVAssetWriter(outputURL: partial, fileType: info.fileType)
+        let reader: AVAssetReader, writer: AVAssetWriter
+        do { reader = try AVAssetReader(asset: info.asset); writer = try AVAssetWriter(outputURL: partial, fileType: info.fileType) }
+        catch { throw VideoValidation.issue(side: "encode", check: "native_create", expected: "reader/writer initialized", actual: "native initialization failed", error: error, plan: plan.transformation) }
         writer.metadata = info.metadata
         let videoOutput = AVAssetReaderTrackOutput(track: info.video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: info.pixelFormat])
         videoOutput.alwaysCopiesSampleData = false
         let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: info.facts.width, AVVideoHeightKey: info.facts.height,
             AVVideoColorPropertiesKey: info.colors,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: true, AVVideoProfileLevelKey: (kVTProfileLevel_HEVC_Main_AutoLevel as String)]]
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: false, AVVideoProfileLevelKey: (kVTProfileLevel_HEVC_Main_AutoLevel as String)]]
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw MediaFailure.unsupported("HEVC encoder/settings unavailable") }
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         videoInput.mediaTimeScale = info.video.naturalTimeScale
