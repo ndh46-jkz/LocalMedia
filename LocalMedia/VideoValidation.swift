@@ -28,6 +28,21 @@ struct ValidationDiagnostic: Codable, Sendable {
     var plan: VideoTransformation
     var writerStatus: Int?
 }
+enum VideoClock {
+    /// A common movie clock represents video, audio trims and edit endpoints without
+    /// the default 600-tick movie clock truncating a VFR tail or an AAC sample boundary.
+    static func common(_ scales: [Int32]) throws -> Int32 {
+        var result: Int64 = 1
+        for scale in scales where scale > 0 {
+            var a = result, b = Int64(scale)
+            while b != 0 { let r = a % b; a = b; b = r }
+            let (next, overflow) = (result / a).multipliedReportingOverflow(by: Int64(scale))
+            guard !overflow, next <= Int64(Int32.max) else { throw VideoValidation.issue(side: "encode", check: "movie_clock", expected: "representable common native clock", actual: "incompatible timescale combination") }
+            result = next
+        }
+        return Int32(result)
+    }
+}
 enum VideoValidation {
     static func issue(side: String, check: String, expected: String, actual: String,
                       source: DecodedTimeline? = nil, output: DecodedTimeline? = nil,

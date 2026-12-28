@@ -46,7 +46,12 @@ alone does not extend an inferred last sample. It now uses one-frame lookahead t
 write each decoded video sample duration from the next PTS, or from the source video
 track endpoint for the final frame. Output frame reordering is disabled so the native encoder/writer keeps the final
 presentation interval; source B-frames are still fully decoded in presentation order.
-The writer uses source video mediaTimeScale and explicitly ends the common session at the source video/audio essence endpoint. All tracks retain source timestamps and offsets;
+The default 600-tick movie clock caused a second reproducible truncation: source
+3.799977324s became 3.798333333s even after fixing the frame-reordering tail. The
+writer now chooses an exact common movie clock from source video/audio track and
+edit timescales (e.g. 60000 + 44100 → 8820000), with checked integer overflow.
+This changes writer precision, not validator tolerance. The writer also uses source
+video mediaTimeScale and explicitly ends the common session at the source video/audio essence endpoint. All tracks retain source timestamps and offsets;
 no independent rebasing, FPS limiting, resizing or silent audio removal is performed.
 
 Full pixel/PCM decode remains mandatory for BOTH source and output. For the actual

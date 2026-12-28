@@ -293,6 +293,8 @@ enum VideoEngine {
         let reader: AVAssetReader, writer: AVAssetWriter
         do { reader = try AVAssetReader(asset: info.asset); writer = try AVAssetWriter(outputURL: partial, fileType: info.fileType) }
         catch { throw VideoValidation.issue(side: "encode", check: "native_create", expected: "reader/writer initialized", actual: "native initialization failed", error: error, plan: plan.transformation) }
+        let essence = [info.video, info.audio].compactMap { $0 }
+        writer.movieTimeScale = try VideoClock.common(essence.flatMap { [$0.naturalTimeScale, $0.timeRange.start.timescale, $0.timeRange.duration.timescale, CMTimeRangeGetEnd($0.timeRange).timescale] })
         writer.metadata = info.metadata
         let videoOutput = AVAssetReaderTrackOutput(track: info.video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: info.pixelFormat])
         videoOutput.alwaysCopiesSampleData = false

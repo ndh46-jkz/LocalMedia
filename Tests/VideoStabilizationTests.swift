@@ -72,6 +72,11 @@ final class VideoStabilizationTests: XCTestCase {
             XCTFail("A missing presentation frame must fail")
         } catch let issue as CompatibilityIssue { XCTAssertEqual(issue.facts.validation?.check, "frame_count") }
     }
+    func testCommonMovieClockRepresentsVideoAndAudioTrimsExactly() throws {
+        XCTAssertEqual(try VideoClock.common([60000, 44100, 600]), 8820000)
+        XCTAssertEqual(try VideoClock.common([60000, 48000, 600]), 240000)
+        XCTAssertThrowsError(try VideoClock.common([Int32.max, Int32.max - 1]))
+    }
     func testMeBXIsNotBlanketAllowAndEssentialOrientationIsPreserved() throws {
         XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.video-orientation"], associations: ["metadataReferent.video"], facts: StructureDiagnostic()).preserve)
         XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.location.ISO6709"], facts: StructureDiagnostic()).preserve)
