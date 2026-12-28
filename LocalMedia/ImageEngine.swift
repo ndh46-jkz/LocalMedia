@@ -40,6 +40,7 @@ enum ImageEngine {
         }
         guard let image = CGImageSourceCreateImageAtIndex(src, 0, nil), image.bitsPerComponent == 8,
               let space = image.colorSpace, space.model == .rgb,
+              [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo),
               [CGColorSpace.sRGB, CGColorSpace.displayP3].contains(space.name ?? "" as CFString) else {
             throw MediaFailure.unsupported("Unknown color profile or image decoder")
         }

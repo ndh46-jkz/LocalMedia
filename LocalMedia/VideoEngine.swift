@@ -28,7 +28,8 @@ final class Pump: @unchecked Sendable {
     }
     func start(index: Int) {
         group.enter()
-        input.requestMediaDataWhenReady(on: queue) { [self] in
+        input.requestMediaDataWhenReady(on: queue) { [weak self] in
+            guard let self else { return }
             guard !ended else { return }
             func end() { ended = true; input.markAsFinished(); group.leave() }
             do {
@@ -48,6 +49,7 @@ final class Pump: @unchecked Sendable {
 }
 enum VideoEngine {
     static func inspect(_ url: URL) throws -> VideoInfo {
+        try ContainerGate.verify(url)
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         let header = try handle.read(upToCount: 4096) ?? Data()
         guard header.count >= 12, String(data: header[4..<8], encoding: .ascii) == "ftyp" else { throw MediaFailure.unsupported("Not a self-contained MOV/MP4 container") }
@@ -58,10 +60,11 @@ enum VideoEngine {
         let videos = tracks.filter { $0.mediaType == .video }, audios = tracks.filter { $0.mediaType == .audio }
         guard !asset.hasProtectedContent, videos.count == 1, audios.count <= 1, tracks.count == videos.count + audios.count else { throw MediaFailure.unsupported("Encrypted, missing, multiple or auxiliary tracks") }
         let v = videos[0], a = audios.first
-        guard let format = v.formatDescriptions.first as? CMFormatDescription else { throw MediaFailure.unsupported("Missing video format") }
+        guard let rawFormat = v.formatDescriptions.first else { throw MediaFailure.unsupported("Missing video format") }
+        let format = rawFormat as! CMFormatDescription
         let codec = CMFormatDescriptionGetMediaSubType(format)
         guard codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC else { throw MediaFailure.unsupported("Video codec must be H.264 or HEVC") }
-        let extensions = CMFormatDescriptionGetExtensions(format) as NSDictionary
+        let extensions = (CMFormatDescriptionGetExtensions(format) as NSDictionary?) ?? NSDictionary()
         let atoms = extensions["SampleDescriptionExtensionAtoms"] as? [String: Data] ?? [:]
         if codec == kCMVideoCodecType_HEVC {
             guard let config = atoms["hvcC"], config.count > 18, config[1] & 31 == 1, config[17] & 7 == 0, config[18] & 7 == 0 else { throw MediaFailure.unsupported("HEVC must be Main 8-bit, not HDR/Main10/spatial") }
@@ -95,8 +98,9 @@ enum VideoEngine {
                   abs(segment.timeMapping.source.duration.seconds - segment.timeMapping.target.duration.seconds) < 0.0001 else { throw MediaFailure.unsupported("Complex edit timeline") }
         }
         if let a {
-            guard let af = a.formatDescriptions.first as? CMAudioFormatDescription,
-                  let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(af)?.pointee,
+            guard let raw = a.formatDescriptions.first else { throw MediaFailure.unsupported("Missing audio format") }
+            let af = raw as! CMAudioFormatDescription
+            guard let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(af)?.pointee,
                   asbd.mFormatID == kAudioFormatMPEG4AAC, (1...2).contains(asbd.mChannelsPerFrame) else { throw MediaFailure.unsupported("Only mono/stereo AAC passthrough is supported") }
         }
         let f = VideoFacts(width: Int(size.width), height: Int(size.height), fps: Double(v.nominalFrameRate), duration: asset.duration.seconds, bitrate: Double(v.estimatedDataRate), audioRate: Double(a?.estimatedDataRate ?? 0))
@@ -227,5 +231,50 @@ enum VideoEngine {
         }
         guard reader.status == .completed, timeline.count > 0 else { throw MediaFailure.invalid("Full streaming decode incomplete") }
         return timeline
+    }
+}
+
+/// Bounded ISO-BMFF atom walk: no external data references, fragments or compressed movie headers.
+enum ContainerGate {
+    static func verify(_ url: URL) throws {
+        let length = UInt64(try JobStorage.size(url))
+        let file = try FileHandle(forReadingFrom: url); defer { try? file.close() }
+        func read(_ offset: UInt64, _ count: Int) throws -> Data {
+            try file.seek(toOffset: offset)
+            let data = try file.read(upToCount: count) ?? Data()
+            guard data.count == count else { throw MediaFailure.invalid("Truncated movie atom") }
+            return data
+        }
+        func number(_ data: Data) -> UInt64 { data.reduce(0) { ($0 << 8) | UInt64($1) } }
+        var references = 0, visited = 0
+        func walk(_ start: UInt64, _ end: UInt64, _ depth: Int) throws {
+            guard depth < 10 else { throw MediaFailure.unsupported("Excessively nested container") }
+            var offset = start
+            while offset < end {
+                visited += 1
+                guard visited < 100000, end - offset >= 8 else { throw MediaFailure.invalid("Malformed movie container") }
+                let h = try read(offset, 8)
+                var size = number(h.prefix(4)), header: UInt64 = 8
+                let type = String(data: h.suffix(4), encoding: .ascii) ?? ""
+                if size == 1 { guard end - offset >= 16 else { throw MediaFailure.invalid("Invalid extended atom") }; size = number(try read(offset + 8, 8)); header = 16 }
+                if size == 0 { size = end - offset }
+                guard size >= header, size <= end - offset else { throw MediaFailure.invalid("Invalid movie atom bounds") }
+                let payload = offset + header, finish = offset + size
+                if ["moof", "mvex", "cmov", "rmra"].contains(type) { throw MediaFailure.unsupported("Fragmented, reference or compressed-header movie") }
+                if ["moov", "trak", "mdia", "minf", "dinf"].contains(type) { try walk(payload, finish, depth + 1) }
+                if type == "dref" {
+                    guard finish - payload >= 8 else { throw MediaFailure.invalid("Truncated data reference") }
+                    let n = number(try read(payload + 4, 4))
+                    guard n == 1, finish - payload >= 20 else { throw MediaFailure.unsupported("Multiple or missing data references") }
+                    let entry = try read(payload + 8, 12)
+                    let kind = String(data: entry[4..<8], encoding: .ascii)
+                    guard kind == "url ", number(entry[9..<12]) & 1 == 1 else { throw MediaFailure.unsupported("External media reference") }
+                    references += 1
+                }
+                offset = finish
+            }
+        }
+        try walk(0, length, 0)
+        guard references > 0 else { throw MediaFailure.unsupported("Self-contained data reference could not be verified") }
     }
 }
