@@ -215,7 +215,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Hàng đợi: \(model.pending.count) / \(SelectionPolicy.maxQueueCount) mục")
                     .font(.caption.weight(.semibold))
-                Text("Chỉ xử lý 1 mục mỗi lần. Bản gốc luôn an toàn.")
+                Text("Xử lý từng mục; chỉ thay thế sau khi bạn xác nhận và bản nén đã lưu được xác minh.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

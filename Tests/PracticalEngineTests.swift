@@ -37,6 +37,8 @@ final class PracticalEngineTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: storage.root) }
         _ = await PhotosAdapter.replace([copy("changed")], storage: storage, verify: { _, _ in false }, remove: { _ in XCTFail("A mismatch must prevent all deletion") })
         _ = await PhotosAdapter.replace([], storage: storage, verify: { _, _ in XCTFail("No receipt after save failure"); return false }, remove: { _ in XCTFail("Unverified save must never delete") })
+        let stop = StopFlag()
+        _ = await PhotosAdapter.replace([copy("cancelled")], storage: storage, stop: stop, verify: { _, _ in stop.cancel(); return true }, remove: { _ in XCTFail("Cancel before native delete must prevent the request") })
         let trace = ReplacementTrace()
         let message = await PhotosAdapter.replace([copy("denied")], storage: storage, verify: { _, _ in true }, remove: { _ in
             await trace.add("delete-once")
@@ -44,7 +46,7 @@ final class PracticalEngineTests: XCTestCase {
         })
         let events = await trace.events
         XCTAssertEqual(events, ["delete-once"])
-        XCTAssertTrue(message.contains("Chưa xác nhận"))
+        XCTAssertTrue(message.contains("giữ cả bản gốc và bản nén"))
         XCTAssertFalse(message.hasPrefix("Đã thay thế"))
     }
     func testRecoveryNeverReplaysPendingDeletion() throws {

@@ -190,6 +190,10 @@ enum PhotosAdapter {
         } catch MediaFailure.cancelled {
             return "Đã hủy thay thế. Bản nén đã lưu; bản gốc được giữ lại."
         } catch {
+            let native = error as NSError
+            if native.domain == PHPhotosErrorDomain && [PHPhotosError.Code.userCancelled.rawValue, PHPhotosError.Code.accessUserDenied.rawValue].contains(native.code) {
+                return "Đã lưu bản nén. Yêu cầu xóa bị hủy hoặc từ chối quyền; giữ cả bản gốc và bản nén."
+            }
             return "Bản nén đã lưu. Chưa xác nhận xóa bản gốc (có thể đã hủy hoặc thiếu quyền). Kiểm tra Ảnh; LocalMedia không tự thử xóa lại."
         }
     }

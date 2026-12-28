@@ -6,4 +6,4 @@ Use Swift and SwiftUI with iOS 16.0 deployment target. Prefer Xcode 16.4, Swift 
 
 The user supplied Master Decision and Master Task and authorized P1 implementation. Complete P1 only; no P2 work. Report actual test/build evidence and pending device checks honestly.
 
-Current user-approved iCloud policy: read [MASTER_POLICY_AMENDMENT.md](MASTER_POLICY_AMENDMENT.md). It supersedes the old no-download rule; media processing stays on device. Files import remains HOLD during Camera/screen stabilization.
+Current user-approved product/replacement/iCloud policy: read [MASTER_POLICY_AMENDMENT.md](MASTER_POLICY_AMENDMENT.md). The Practical Engine decision supersedes conflicting earlier no-delete, metadata and no-download rules; media processing stays on device. Files import remains HOLD during Camera/screen stabilization.

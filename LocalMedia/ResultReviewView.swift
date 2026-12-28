@@ -29,7 +29,7 @@ struct ResultReviewView: View {
                 if !result.isVideo || model.canRetryOnCurrentSource {
                     retryCard
                 }
-                if result.requiresWarningAcknowledgment { warningAckCard }
+                if result.hasSavings && result.requiresWarningAcknowledgment { warningAckCard }
                 actionButtons
             }
             .padding(.horizontal, 16)
@@ -226,7 +226,7 @@ struct ResultReviewView: View {
                         }
                     }
                     ForEach(Array(result.technicalNotes.enumerated()), id: \.offset) { _, note in Text(note).font(.caption2).foregroundStyle(.secondary) }
-                    Text("MakerNotes, XMP tùy biến và metadata chuyên sâu là best-effort, không gây chặn lưu. \(result.warning)").font(.caption2).foregroundStyle(.secondary)
+                    Text("Metadata máy ảnh và phân tích chuyên sâu không được chép. \(result.warning)").font(.caption2).foregroundStyle(.secondary)
                     Text("Giải mã toàn bộ chỉ kiểm tra khả năng đọc, không đảm bảo chất lượng thị giác. Thuộc tính thư viện Ảnh (ngày, vị trí, yêu thích) chỉ được yêu cầu chép khi tạo bản sao mới và không được đảm bảo nếu kết quả lưu chưa xác minh (EXPORTED_UNVERIFIED / EXPORT_UNKNOWN).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -265,7 +265,7 @@ struct ResultReviewView: View {
     private var warningAckCard: some View {
         Toggle(isOn: $model.warningAcknowledged) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(result.hasSavings ? "Tôi đồng ý lưu dù thông tin thiết yếu chưa được bảo toàn đầy đủ" : "Tôi vẫn muốn lưu bản sao dù không tiết kiệm đáng kể")
+                Text("Tôi đồng ý lưu dù thông tin cơ bản chưa được giữ đầy đủ")
                     .font(.subheadline.weight(.semibold))
                 Text("Chỉ yêu cầu xóa bản gốc nếu bạn chọn thay thế và bản nén đã lưu được xác minh.")
                     .font(.caption)
@@ -395,7 +395,7 @@ struct FullScreenImageViewer: View {
                 .navigationTitle(showOriginal ? "Bản gốc" : "Bản nén")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Đóng") { dismiss() } } }
-        }
+        }.preferredColorScheme(.dark)
     }
 }
 

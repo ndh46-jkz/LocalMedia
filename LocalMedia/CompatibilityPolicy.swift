@@ -1,6 +1,6 @@
 import Foundation
 
-/// Technical facts only. Never store resource names, asset IDs, paths or metadata values. Only recognized schema identifiers are logged.
+/// Technical facts only; never store resource names, asset IDs, paths or metadata values.
 struct StructureDiagnostic: Codable, Sendable {
     var resources: [String] = []
     var selectedResource: String?
@@ -79,20 +79,19 @@ enum PhotoResourcePolicy {
 enum AuxiliaryRole: String, Sendable { case timedMetadata, timecode, presentationMetadata }
 struct AuxiliaryTrack: Sendable {
     let index: Int, role: AuxiliaryRole
-    let hasLocation: Bool
     var preserve = false
 }
 enum TrackPolicy {
     /// Metadata is annotation, not another audiovisual stream. Keep only useful timed
     /// basics; unknown Apple identifiers/associations do not veto ordinary Camera video.
     static func auxiliary(index: Int, type: String, codecs: [String], identifiers: [String], facts: StructureDiagnostic) throws -> AuxiliaryTrack {
-        if type == "tmcd" { return AuxiliaryTrack(index: index, role: .timecode, hasLocation: false) }
+        if type == "tmcd" { return AuxiliaryTrack(index: index, role: .timecode) }
         guard type == "meta" else {
             throw CompatibilityIssue(code: "V_AUX_CONTENT", reason: "Có track nội dung ngoài hình/tiếng chưa hỗ trợ; không tự bỏ.", facts: facts)
         }
         let ids = identifiers.map { $0.lowercased() }
         let keep = ids.contains("mdta/com.apple.quicktime.video-orientation") || ids.contains("mdta/com.apple.quicktime.location.iso6709") || ids.contains("mdta/com.apple.quicktime.creationdate")
         return AuxiliaryTrack(index: index, role: keep ? .presentationMetadata : .timedMetadata,
-            hasLocation: ids.contains("mdta/com.apple.quicktime.location.iso6709"), preserve: keep)
+            preserve: keep)
     }
 }

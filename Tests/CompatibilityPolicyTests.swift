@@ -20,7 +20,7 @@ final class CompatibilityPolicyTests: XCTestCase {
         XCTAssertEqual(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.camera.identifier"], facts: facts).role, .timedMetadata)
         XCTAssertEqual(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.motion"], facts: facts).role, .timedMetadata)
         XCTAssertEqual(try TrackPolicy.auxiliary(index: 2, type: "tmcd", codecs: ["tmcd"], identifiers: [], facts: facts).role, .timecode)
-        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.location.ISO6709"], facts: facts).hasLocation)
+        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.location.ISO6709"], facts: facts).preserve)
     }
     func testUnknownMetadataDoesNotVetoEssenceButContentTracksStillBlock() throws {
         XCTAssertFalse(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: [], facts: facts).preserve)

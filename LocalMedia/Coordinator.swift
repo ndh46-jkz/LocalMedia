@@ -500,6 +500,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         }
     }
 
+    private func showDeletionProgress() { phase = .saving; stage = "Đang chờ iOS xác nhận xóa bản gốc…" }
     func replaceSavedCopies() {
         guard !busy, !replacementCopies.isEmpty else { return }
         let copies = replacementCopies
@@ -508,7 +509,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         stop = StopFlag(); let flag = stop
         Task {
             lastSavedMessage = await PhotosAdapter.replace(copies, storage: storage, stop: flag, willDelete: { [weak self] in
-                await MainActor.run { self?.phase = .saving; self?.stage = "Đang chờ iOS xác nhận xóa bản gốc…" }
+                await self?.showDeletionProgress()
             })
             idle(); phase = .savedVerified
         }
@@ -529,7 +530,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                         phase = .inspecting; stage = "Đang xác minh lại trước khi thay thế…"
                         stop = StopFlag(); let flag = stop
                         lastSavedMessage = await PhotosAdapter.replace([copy], storage: storage, stop: flag, willDelete: { [weak self] in
-                            await MainActor.run { self?.phase = .saving; self?.stage = "Đang chờ iOS xác nhận xóa bản gốc…" }
+                            await self?.showDeletionProgress()
                         })
                     } else {
                         lastSavedMessage = "Đã lưu và xác minh bản sao trong Ảnh."

@@ -1,31 +1,39 @@
-# User decision amendment — Camera/screen stabilization and iCloud retrieval
+# Current decision — Practical Engine & UX (user-approved)
 
-This is the user's explicit additional decision for LocalMedia. It supersedes the
-conflicting rules in the uploaded LocalMedia_MASTER_DECISION.md and
-LocalMedia_CODEX_MASTER_TASK.md, and historical P1 handoffs. The uploaded source
-documents remain unchanged; this tracked amendment is the current implementation contract.
+This decision supersedes conflicting clauses in the uploaded Master Decision/Master
+Task and previous handoffs, including the absolute no-delete rule, metadata/association
+allowlists and exhaustive metadata preservation. Earlier handoffs are historical evidence.
 
-- Local-only describes analysis, compression and validation on the device. No upload,
-  backend, external encoder, analytics or telemetry. Originals remain immutable.
-- Read the selected Photos resource locally first. Only PHPhotosErrorDomain with
-  PHPhotosError.Code.networkAccessRequired (3164 in SDK 18.5) offers an iCloud-original
-  download. Other errors retain their actual native codes; they are not called iCloud errors.
-- Download only that selected item after explicit consent. PhotoKit request has
-  isNetworkAccessAllowed=true only for that authorized retry. Show progress; cancellation
-  drains the native completion before cleanup. A failed transfer can be explicitly retried.
-- Default Wi-Fi-only option: NWPathMonitor must report satisfied Wi-Fi, not expensive,
-  before starting; cancel if a subsequent route fails that condition. PhotoKit exposes no
-  per-resource allowsCellularAccess switch. There is an unavoidable route-notification
-  race: this option cannot promise zero cellular bytes during an OS handover. The UI states
-  the API limitation. There is no automatic retry on cellular. Strict zero-cellular use
-  requires disabling cellular data for the host/app in iOS or disabling cellular globally.
-- Thumbnails remain network=false. No library-wide prefetch. Export readback remains
-  local-only; inability to verify a saved copy is EXPORTED_UNVERIFIED, never a second save.
-- Privacy text: “Nén hoàn toàn trên thiết bị. Có thể tải bản gốc từ iCloud khi cần.”
-- Ordinary Camera and screen recording videos have priority. Files selection issue is HOLD;
-  no Files picker or security-scope behavior changes in this task.
-- Essential date/offset, GPS, orientation, color and audiovisual integrity remain protected.
-  Capture annotations (camera calibration, face/motion analysis) are best-effort. Identified
-  timed orientation and ISO6709 location tracks are copied and read back, not discarded.
-- DEVICE_PENDING until BOTH actual iPhone 11 / iOS 18.7 Camera and screen-recording clips
-  compress and save successfully. Simulator tests and unsigned builds are not device acceptance.
+- Personal on-device compressor. Keep four presets and existing Vietnamese UI/gallery.
+  Prefer simple native processing of primary video/audio. Ordinary unknown Apple metadata
+  identifiers/associations do not veto Camera video. Omit analysis annotations; retain basic
+  date/offset/GPS, favorite where possible, orientation and necessary color information.
+- Preserve static preferredTransform and known constant timed orientation. Reject actual
+  changing/conflicting/unreadable orientation until a correct display composition exists.
+  Continue blocking encryption, unsupported audiovisual geometry/color/codec or complex
+  content; never silently discard video/audio/captions as if they were metadata.
+- No metadata field ratios, exhaustive snapshots, association graph or PCM fingerprints.
+  Validate successful native encode, complete output pixel/PCM decode, frame submissions
+  according to the actual encoder plan, endpoints/A/V offsets, geometry/orientation/color.
+  Keep the proven VFR writer timing/common clock. NO_SAVINGS blocks save AND replacement.
+- Photos: offer Save copy or Replace original. Replacement creates a new PHAsset, verifies
+  the saved resource against the validated ready file and basic Photos properties, then
+  re-reads/hashes both exact source and saved copy before any delete. IDs must be distinct;
+  source/destination modification dates must still match. Delete exact source localIdentifier
+  only after explicit app confirmation and the system's PhotoKit authorization/confirmation.
+  Never overwrite source data or touch Recently Deleted. Failed/unverified/unknown save,
+  failed verification, cancellation or no savings never authorize source deletion.
+- Batch replacement uses up to 20 verified copies from results reviewed/saved in this session.
+  It verifies again and deletes only eligible exact sources after one explicit batch confirmation.
+  It is not unattended compression or automatic next-item processing. Consume each request
+  once; recovery NEVER replays saving/deletion. Uncertain deletion reports uncertainty.
+- Keep capture date via creationDate/location; favorite best effort. New copies may appear
+  first in Recently Added. No PhotoKit/database hacks to preserve insertion order.
+- iCloud implementation from the previous task stays: local read first; only documented
+  PHPhotosErrorDomain/3164 offers selected-original download with consent/progress/cancel.
+  Wi-Fi route guard is simple and best effort: PhotoKit has no per-request cellular switch.
+  No thumbnail/library prefetch, media upload, backend, analytics, telemetry or external encoder.
+- Native image zoom: fit initially, pinch/pan, double tap zoom/reset, same viewport across A/B.
+- Files import remains HOLD. No MiniCC changes, new dependencies, FFmpeg or unrelated features.
+- DEVICE_PENDING until the user confirms real iPhone 11/iOS 18.7/LiveContainer behavior,
+  including Camera, screen recording save and authorized replacement. Synthetic CI is not device acceptance.
