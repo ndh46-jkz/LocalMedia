@@ -9,14 +9,14 @@ struct Journal: Codable {
 }
 final class JobStorage: @unchecked Sendable {
     let root: URL
-    init(root: URL? = nil) throws {
+    init(root: URL? = nil) {
         self.root = (root ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LocalMediaJobs", isDirectory: true)).resolvingSymlinksInPath()
-        try FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
-        var url = self.root
-        var values = URLResourceValues(); values.isExcludedFromBackup = true
-        try url.setResourceValues(values)
     }
     func make() throws -> URL {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var url = root
+        var values = URLResourceValues(); values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
         let id = UUID()
         // Directory name is the sole ownership token; journal must match it.
         let owned = root.appendingPathComponent(id.uuidString)

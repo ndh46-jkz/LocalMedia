@@ -18,8 +18,7 @@ import ImageIO
     var choice: PhotoChoice?
     var stop = StopFlag()
     init() {
-        do { storage = try JobStorage() }
-        catch { fatalError("LocalMedia cannot create private job storage") }
+        storage = JobStorage()
         stage = storage.recover() ?? stage
     }
     func cancel() { stop.cancel(); stage = "Stopping safely…" }

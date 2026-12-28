@@ -71,6 +71,7 @@ enum VideoEngine {
         } else {
             guard let config = atoms["avcC"], config.count > 3, [66, 77, 100].contains(Int(config[1])) else { throw MediaFailure.unsupported("Unverified H.264 profile") }
         }
+        guard (extensions["FullRangeVideo"] as? Bool ?? false) == false else { throw MediaFailure.unsupported("Full-range video is not validated by this pipeline") }
         let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String
         let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String
         let matrix = extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String
@@ -182,7 +183,7 @@ enum VideoEngine {
                   abs(original.end - output.end) <= tolerance,
                   abs(original.totalDuration - output.totalDuration) <= tolerance,
                   abs(original.maxGap - output.maxGap) <= tolerance,
-                  a.mediaType != .video || (original.count == output.count && original.timestampDigest == output.timestampDigest) else { throw MediaFailure.invalid("Full decode timeline or sample-count validation failed") }
+                  original.count == output.count, original.timestampDigest == output.timestampDigest else { throw MediaFailure.invalid("Full decode timeline or sample-count validation failed") }
         }
         var fields = MetadataDiff.compare(metadata(info.metadata), metadata(outputInfo.metadata))
         fields += MetadataDiff.compare(metadata(info.video.metadata), metadata(outputInfo.video.metadata)).map { MetadataField(key: "video.\($0.key)", source: $0.source, target: $0.target, state: $0.state) }
@@ -268,7 +269,7 @@ enum ContainerGate {
                     guard n == 1, finish - payload >= 20 else { throw MediaFailure.unsupported("Multiple or missing data references") }
                     let entry = try read(payload + 8, 12)
                     let kind = String(data: entry[4..<8], encoding: .ascii)
-                    guard kind == "url ", number(entry[9..<12]) & 1 == 1 else { throw MediaFailure.unsupported("External media reference") }
+                    guard ["url ", "alis"].contains(kind ?? ""), number(entry[9..<12]) & 1 == 1 else { throw MediaFailure.unsupported("External media reference") }
                     references += 1
                 }
                 offset = finish

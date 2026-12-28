@@ -30,7 +30,7 @@ final class LocalMediaTests: XCTestCase {
     func testOwnedCleanupAndCancellation() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let storage = try JobStorage(root: root)
+        let storage = JobStorage(root: root)
         let dir = try storage.make()
         XCTAssertThrowsError(try storage.clean(root))
         let symlink = root.appendingPathComponent(UUID().uuidString)
@@ -55,7 +55,7 @@ final class LocalMediaTests: XCTestCase {
     }
     func testJPEGOrientationAndDateRoundTripSourceImmutable() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let storage = try JobStorage(root: root)
+        let storage = JobStorage(root: root)
         defer { try? FileManager.default.removeItem(at: root) }
         for orientation in [1, 6, 8] {
             let dir = try storage.make(), src = dir.appendingPathComponent("source.jpg")
@@ -79,9 +79,25 @@ final class LocalMediaTests: XCTestCase {
         try Data([0xff, 0xd8, 0xff]).write(to: url)
         XCTAssertThrowsError(try ImageEngine.inspect(url))
     }
+    func testContainerReferencesRejectExternalAndFragments() throws {
+        func atom(_ type: String, _ payload: Data) -> Data {
+            let size = UInt32(payload.count + 8)
+            return Data([UInt8(size >> 24), UInt8((size >> 16) & 255), UInt8((size >> 8) & 255), UInt8(size & 255)]) + Data(type.utf8) + payload
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let external = atom("dref", Data([0,0,0,0, 0,0,0,1]) + atom("url ", Data([0,0,0,0])))
+        try external.write(to: url)
+        XCTAssertThrowsError(try ContainerGate.verify(url))
+        try atom("moof", Data()).write(to: url)
+        XCTAssertThrowsError(try ContainerGate.verify(url))
+        let local = atom("dref", Data([0,0,0,0, 0,0,0,1]) + atom("url ", Data([0,0,0,1])))
+        try local.write(to: url)
+        XCTAssertNoThrow(try ContainerGate.verify(url))
+    }
     func testSilentVideoEncodeAndFullDecode() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let storage = try JobStorage(root: root)
+        let storage = JobStorage(root: root)
         defer { try? FileManager.default.removeItem(at: root) }
         let dir = try storage.make(), source = dir.appendingPathComponent("source.mov")
         let writer = try AVAssetWriter(outputURL: source, fileType: .mov)
