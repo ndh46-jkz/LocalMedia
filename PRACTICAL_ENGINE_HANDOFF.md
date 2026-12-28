@@ -23,7 +23,10 @@ association error. Unknown annotations are not required to decode or reproduce p
 Image metadata snapshots/writes now contain date/offset/subseconds, basic GPS and
 orientation/color only. Video metadata handling keeps date/GPS/orientation basics.
 Remove the unused metadata-count summary and exhaustive private/camera/lens/XMP diffs.
-No nonessential metadata warning interrupts every save. Photos basic-property readback stays.
+No nonessential metadata warning interrupts every save. GPS numeric rational round trips
+use 1e-7 degrees/1 cm altitude rather than exact floating equality; real location changes
+still warn. Photos basic-property readback stays. System Photos permission text now describes
+explicit verified replacement rather than promising that deletion never happens.
 
 Validation no longer decodes the source a second time, compares every source/output PTS
 or hashes PCM bytes. The native encoder already decodes/streams the source to completion.

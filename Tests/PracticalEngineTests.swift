@@ -62,6 +62,9 @@ final class PracticalEngineTests: XCTestCase {
     func testMinimalImageMetadataOmitsMakerNotesLensAndXMP() {
         let fields = ImageEngine.snapshot(["{Exif}": ["DateTimeOriginal": "2026:01:01 00:00:00", "MakerNote": "private", "LensModel": "lens"], "{XMP}": ["private": "value"], "Orientation": 6])
         XCTAssertEqual(Set(fields.keys), ["{Exif}.DateTimeOriginal", "Orientation"])
+        let source: [String: MetadataValue] = ["{GPS}.Latitude": .number(21.123456789)]
+        XCTAssertEqual(MetadataDiff.compare(source, ["{GPS}.Latitude": .number(21.12345679)]).first?.state, .preserved)
+        XCTAssertEqual(MetadataDiff.compare(source, ["{GPS}.Latitude": .number(21.12445679)]).first?.state, .unsupported)
     }
     @MainActor func testNativeImagePreviewFitsZoomResetsAndKeepsViewportAcrossAB() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

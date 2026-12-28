@@ -107,7 +107,12 @@ enum MetadataDiff {
             let state: FieldState
             if a == .unreadable || b == .unreadable { state = .unverified }
             else if a == nil { state = .missing }
-            else { state = a == b ? .preserved : .unsupported }
+            else if key.hasPrefix("{GPS}."), case .number(let x)? = a, case .number(let y)? = b,
+                    ["Latitude", "Longitude", "Altitude"].contains(String(key.split(separator: ".").last ?? "")) {
+                // Decimal-degree/altitude rational round trips: about 1 cm, not arbitrary field equality.
+                let tolerance = key.hasSuffix("Altitude") ? 0.01 : 0.0000001
+                state = abs(x - y) <= tolerance ? .preserved : .unsupported
+            } else { state = a == b ? .preserved : .unsupported }
             return MetadataField(key: key, source: a?.display ?? "Absent", target: b?.display ?? "Absent", state: state)
         }
     }
