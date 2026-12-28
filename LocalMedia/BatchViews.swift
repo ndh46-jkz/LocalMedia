@@ -35,6 +35,7 @@ struct AutomaticBatchView: View {
         Form {
             if batch.session == nil, let message = batch.message { Text(message) }
             if let session = batch.session {
+                let eligible = session.eligibleIDs
                 Section("Phiên \(session.configuration.preset.displayNameVI) · ngưỡng \(session.configuration.threshold)%") {
                     ProgressView(value: Double(session.processed), total: Double(max(1, session.items.count)))
                     Text("\(session.processed)/\(session.items.count) · đã lưu \(session.saved)")
@@ -52,9 +53,9 @@ struct AutomaticBatchView: View {
                     Text("Không đồng nghĩa đã giải phóng dung lượng vật lý: Đã xóa gần đây và iCloud có thể còn giữ dữ liệu.").font(.caption)
                 }
                 if !batch.running && session.ended && session.configuration.action != .copy {
-                    Section("\(session.saved) bản nén đã lưu; \(session.eligibleIDs.count) nguồn đủ điều kiện xác minh lại") {
+                    Section("\(session.saved) bản nén đã lưu; \(eligible.count) nguồn đủ điều kiện xác minh lại") {
                         if session.configuration.action == .review {
-                            ForEach(session.items.filter { session.eligibleIDs.contains($0.id) }) { item in
+                            ForEach(session.items.filter { eligible.contains($0.id) }) { item in
                                 Toggle("Mục \((session.items.firstIndex(where: { $0.id == item.id }) ?? 0) + 1) · \(UIFormat.bytes(item.sourceBytes ?? 0)) → \(UIFormat.bytes(item.outputBytes ?? 0))", isOn: Binding(get: { chosen.contains(item.id) }, set: { if $0 { chosen.insert(item.id) } else { chosen.remove(item.id) } }))
                                 if let id = item.outputID {
                                     Button("Xem bản nén") { if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject { reviewItem = PhotoChoice(asset: asset) } }

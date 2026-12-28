@@ -230,7 +230,8 @@ struct MediaBrowserView: View {
     }
 
     private var gridView: some View {
-        ScrollView {
+        let ranks = Dictionary(uniqueKeysWithValues: selectedIDs.enumerated().map { ($0.element, $0.offset + 1) })
+        return ScrollView {
             if let album = library.selectedAlbum {
                 HStack {
                     Text(album.title)
@@ -259,7 +260,7 @@ struct MediaBrowserView: View {
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(library.visibleItems) { item in
                     let isSelected = selectedMap[item.id] != nil
-                    let orderIndex = selectedIDs.firstIndex(of: item.id).map { $0 + 1 }
+                    let orderIndex = ranks[item.id]
                     PhotoGridCell(
                         choice: item,
                         library: library,

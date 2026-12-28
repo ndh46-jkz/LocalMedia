@@ -254,7 +254,8 @@ enum BatchWork {
     }
     func deleteOriginals(_ selected: Set<String>) {
         guard !running, let session, session.ended else { return }
-        let copies = session.items.filter { selected.contains($0.id) && session.eligibleIDs.contains($0.id) }.compactMap(\.copy)
+        let eligible = session.eligibleIDs
+        let copies = session.items.filter { selected.contains($0.id) && eligible.contains($0.id) }.compactMap(\.copy)
         guard !copies.isEmpty else { return }
         running = true; phase = "Đang xác minh lại nguồn và bản nén"; flag = StopFlag(); let stop = flag
         Task {
