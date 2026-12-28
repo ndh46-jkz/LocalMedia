@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import VideoToolbox
 import CoreVideo
 import AudioToolbox
 
@@ -179,7 +180,7 @@ enum VideoEngine {
         let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: info.facts.width, AVVideoHeightKey: info.facts.height,
             AVVideoColorPropertiesKey: info.colors,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: true, AVVideoProfileLevelKey: AVVideoProfileLevelHEVCMainAutoLevel]]
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: true, AVVideoProfileLevelKey: (kVTProfileLevel_HEVC_Main_AutoLevel as String)]]
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw MediaFailure.unsupported("HEVC encoder/settings unavailable") }
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         videoInput.transform = info.video.preferredTransform; videoInput.metadata = info.video.metadata
