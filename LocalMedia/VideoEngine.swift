@@ -278,7 +278,7 @@ enum VideoEngine {
             reader.add(out); writer.add(input)
             for association in info.diagnostic.tracks[auxiliary.index].associations {
                 let target = association == "metadataReferent.video" ? videoInput : audioInput
-                if let target { input.addTrackAssociation(withTrackOf: target, type: AVTrackAssociationType.metadataReferent.rawValue) }
+                if let target { input.addTrackAssociation(withTrackOf: target, type: AVAssetTrack.AssociationType.metadataReferent.rawValue) }
             }
             pumps.append(Pump(input: input, output: out, stop: stop, reader: reader, writer: writer, group: group))
         }

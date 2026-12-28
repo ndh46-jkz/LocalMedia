@@ -11,7 +11,7 @@ struct VideoTransformation: Codable, Sendable {
     var changesFPS = false
 }
 struct DecodedTimeline: Codable, Sendable {
-    var first: Double?, end: Double?, firstDTS: Double?, lastDTS: Double?
+    var first: Double?, end: Double?, firstDTS: Double?, lastDTS: Double?, lastPTS: Double?
     var count = 0, pcmFrames: Int64 = 0
     var sampleRate: Double?, channels: UInt32?
     var timescale: Int32 = 0, trackStart = 0.0, trackEnd = 0.0, trackDuration = 0.0
@@ -161,6 +161,7 @@ final class DecodeCursor {
             }
             previous = pts
             summary.first = summary.first ?? pts.seconds
+            summary.lastPTS = pts.seconds
             if dts.isNumeric { summary.firstDTS = summary.firstDTS ?? dts.seconds; summary.lastDTS = dts.seconds }
             summary.count += 1; summary.readerStatus = reader.status.rawValue
             return Point(pts: pts)
