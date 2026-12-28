@@ -52,6 +52,34 @@ final class LocalMediaTests: XCTestCase {
         XCTAssertTrue(storage.recover()?.contains("may have committed") == true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
     }
+    func testDiskFailureBeforeWritePreservesSource() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try storage.make(), source = root.appendingPathComponent("fixture.bin")
+        try Data("immutable fixture".utf8).write(to: source)
+        let before = try JobStorage.hash(source, stop: StopFlag())
+        XCTAssertThrowsError(try JobStorage.budget(at: dir, bytes: .max)) { error in
+            guard let failure = error as? MediaFailure, case .disk = failure else { return XCTFail("Expected a disk budget failure") }
+        }
+        XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("ready.mov").path))
+    }
+    func testCleanupRejectsSymlinkJournalAndUnownedTraversal() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try storage.make(), outside = root.appendingPathComponent("unowned.json")
+        let journal = dir.appendingPathComponent("journal.json")
+        let contents = try Data(contentsOf: journal)
+        try contents.write(to: outside)
+        try FileManager.default.removeItem(at: journal)
+        try FileManager.default.createSymbolicLink(at: journal, withDestinationURL: outside)
+        XCTAssertThrowsError(try storage.clean(dir))
+        XCTAssertThrowsError(try storage.clean(dir.appendingPathComponent("..")))
+        XCTAssertEqual(try Data(contentsOf: outside), contents)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+    }
     func testExclusiveCopyNeverOverwrites() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

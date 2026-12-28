@@ -1,6 +1,11 @@
-# LocalMedia P1 handoff — implementation under verification
+# LocalMedia P1 handoff — device acceptance pending
 
 Repository: https://github.com/ndh46-jkz/LocalMedia • branch `main`.
+Verified implementation SHA: `2222314bbfb252e624eff047fcdf5ac1b59abc8c`.
+Evidence: https://github.com/ndh46-jkz/LocalMedia/actions/runs/52257754139 — SUCCESS,
+13 XCTest cases, zero failures/skips; unsigned arm64 IPA and test result uploaded.
+A follow-up adds two disk/cleanup tests and this evidence record; its exact final SHA
+and run are reported in the chat. It changes no application behavior.
 The user authorized implementation with the two supplied master documents, then
 removed the requirement to change repository visibility. GitHub actually reports
 Private; no visibility change has been performed. MiniCC was not read or changed.
@@ -17,6 +22,13 @@ Private; no visibility change has been performed. MiniCC was not read or changed
 - Simulator XCTest: `xcodebuild test -project LocalMedia.xcodeproj -scheme LocalMedia
   -destination 'platform=iOS Simulator,id=<available-iOS-18-device>' CODE_SIGNING_ALLOWED=NO`.
   Result bundle uploaded as `LocalMedia-tests-<SHA>`.
+- Verified IPA artifact for the SHA above: `LocalMedia-unsigned-2222314bbfb252e624eff047fcdf5ac1b59abc8c`
+  (artifact ID 18035415465, 256901 bytes compressed artifact archive). Device binary
+  architecture, plist, ZIP and signing absence checks passed on the macOS runner.
+  Cloud artifact download returned HTTP 403 at the redirected storage endpoint;
+  no claim of a second local inspection. Download through the GitHub run's Artifacts UI.
+- Local checks passed: shell syntax, scheme XML, workflow YAML, PBX reference graph,
+  Swift file inventory and a scan for source-destructive/network APIs.
 - Initial CI exposed test product naming, SwiftUI property wrappers and CoreMedia
   bridging issues, corrected in subsequent commits. Final run status is recorded
   in the chat; no assumption that a queued run is green.
@@ -97,17 +109,17 @@ CI test names are evidence only when their run actually passes.
 
 | ID | Status / next evidence |
 |---|---|
-| A01 | Synthesized JPEG 1/6/8 orientation and date test; GPS/HEIC/P3/device corpus pending |
-| A02 | Synthesized short silent video encode/full decode; portrait/4K/device corpus pending |
-| A03 | VFR digest checks implemented; known head/mid/tail A/V markers and offsets fixture pending |
-| A04 | AAC passthrough implemented; audio/offset/re-encode fixture pending; AAC transcode unsupported |
+| A01 | PASS CI: JPEG 1/6/8, EXIF date/+07:00 offset, south GPS and source hash; HEIC re-encode. P3/device corpus pending |
+| A02 | PASS CI: landscape silent video and rotated portrait VFR full decode/transform. 1080p/4K/device corpus pending |
+| A03 | PASS CI: VFR portrait, 20 ms audio offset, full timeline digest/counts, head/mid/tail luma markers (12-level fixture tolerance), exact decoded PCM. Real screen/text corpus pending |
+| A04 | PASS CI: silent video and mono AAC offset passthrough, decoded PCM hash identical. Stereo device pending; AAC transcode unsupported |
 | A05 | Pure savings/budget/preset tests; visual Extreme calibration device pending |
 | A06 | Container reference/fragment tests; HDR/multi-track/encrypted fixtures pending |
 | A07 | Truncated image test; RAW/Live/alpha/gain-map/multi-image device fixtures pending |
 | A08 | Metadata mismatch test + decode guards; corrupt video/output fixtures pending |
 | A09 | DEVICE_PENDING: denied/limited/cloud-only/airplane-mode PhotoKit |
 | A10 | Exclusive copy collision test; Files provider/revoked permissions DEVICE_PENDING |
-| A11 | Stop flag and budget overflow tests; cancellation inside native engines and ENOSPC pending |
+| A11 | PASS CI: native video cancellation with original hash unchanged, scoped cleanup and budget overflow. Actual ENOSPC/Photos/image interruption device pending |
 | A12 | Owned cleanup/symlink/uncertain export recovery tests; lock/kill DEVICE_PENDING |
 | A13 | Hash/readback implemented; actual Photos/Files save and permission variation DEVICE_PENDING |
 | A14 | Bounded 20-item selection and one active/staged/ready item; device batch tests pending |
@@ -122,14 +134,14 @@ Do not upload device media or logs containing private metadata.
 
 ## Risk / blocker ordering
 
-P0 before declaring P1 accepted: final CI build/tests and complete audio/VFR/marker
-and interruption/low-disk fixtures; intended-installation import/export tests; manual
+P0 before declaring device acceptance: final follow-up CI, additional malformed-media
+and true ENOSPC/image/PhotoKit interruption tests; intended-installation import/export tests; manual
 review that no source-destructive or cloud path exists. Do not label this MVP/complete
 until the mandatory acceptance gaps above are resolved. Any file failing content,
 geometry, timing or color validation cannot be exported. Metadata-only uncertainty
 requires the explicit per-item warning acknowledgment.
 
-P1: complete typed metadata/provenance inspection,
+P1: expand typed metadata/container format coverage,
 expanded fault-injection coverage, improve cancellation
 fault injection and destination verification coverage. No request to change source.
 P2: device-calibrated preset/thermal/performance tuning only after P1 acceptance.
