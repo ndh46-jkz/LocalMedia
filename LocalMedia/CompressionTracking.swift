@@ -92,7 +92,7 @@ enum CompressionMarker {
     }
     static func read(_ url: URL) async -> Preset? {
         guard url.isFileURL else { return nil }
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil), let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+        if !StagedMediaKind.isVideoURL(url), let source = CGImageSourceCreateWithURL(url as CFURL, nil), let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
            let iptc = p[kCGImagePropertyIPTCDictionary as String] as? [String: Any], let keywords = iptc[kCGImagePropertyIPTCKeywords as String] as? [String] {
             return keywords.compactMap(preset).first
         }

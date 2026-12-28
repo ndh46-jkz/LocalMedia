@@ -55,6 +55,54 @@ enum ImageEngine {
     static func isOpaqueAlphaInfo(_ info: CGImageAlphaInfo) -> Bool {
         [.none, .noneSkipFirst, .noneSkipLast].contains(info)
     }
+    /// Returns true when the image has no alpha channel or when every single pixel has alpha == 255.
+    /// Avoids rejecting real iOS RGBA8 screenshots that carry an unused opaque alpha channel.
+    static func isEffectivelyOpaque(_ image: CGImage) -> Bool {
+        if isOpaqueAlphaInfo(image.alphaInfo) { return true }
+        let width = image.width, height = image.height
+        guard width > 0, height > 0 else { return false }
+        let bytesPerRow = width * 4
+        var buffer = Data(count: bytesPerRow * height)
+        let rendered = buffer.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress,
+                  let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(
+                      data: base,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: space,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard rendered else { return false }
+        return buffer.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var index = 3
+            while index < bytes.count {
+                if bytes[index] != 255 { return false }
+                index += 4
+            }
+            return true
+        }
+    }
+    private static func opaqueCopy(of image: CGImage) -> CGImage? {
+        guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: image.width,
+                  height: image.height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: space,
+                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+              ) else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return ctx.makeImage()
+    }
     static func inspect(_ url: URL) throws -> ImageInfo {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(src), [UTType.jpeg.identifier, UTType.heic.identifier, UTType.png.identifier].contains(type as String),
@@ -68,9 +116,6 @@ enum ImageEngine {
               (props[kCGImagePropertyColorModel as String] as? String) == "RGB" else {
             throw MediaFailure.unsupported("Only single opaque 8-bit RGB JPEG/HEIC/PNG up to 30 MP is supported")
         }
-        if (props[kCGImagePropertyHasAlpha as String] as? Bool ?? false) {
-            throw MediaFailure.unsupported("Image contains transparency (alpha channel); LocalMedia does not drop alpha silently")
-        }
         // Known SDK auxiliary identifiers; absence is not a proof about proprietary fields.
         let auxiliary = ["urn:com:apple:photo:2017:aux:depth", "urn:com:apple:photo:2017:aux:disparity",
                          "urn:com:apple:photo:2018:aux:portraiteffectsmatte", "urn:com:apple:photo:2020:aux:hdrgainmap",
@@ -80,9 +125,14 @@ enum ImageEngine {
         }
         guard let image = CGImageSourceCreateImageAtIndex(src, 0, nil), image.bitsPerComponent == 8,
               let space = image.colorSpace, space.model == .rgb,
-              [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo),
               [CGColorSpace.sRGB, CGColorSpace.displayP3].contains(space.name ?? "" as CFString) else {
             throw MediaFailure.unsupported("Unknown color profile or image decoder")
+        }
+        let reportsAlpha = (props[kCGImagePropertyHasAlpha as String] as? Bool ?? false)
+        if reportsAlpha || !isOpaqueAlphaInfo(image.alphaInfo) {
+            guard isEffectivelyOpaque(image) else {
+                throw MediaFailure.unsupported("Image contains transparency (alpha channel); LocalMedia does not drop alpha silently")
+            }
         }
         let orientation = props[kCGImagePropertyOrientation as String] as? Int ?? 1
         guard (1...8).contains(orientation) else { throw MediaFailure.unsupported("Invalid orientation") }
@@ -127,7 +177,8 @@ enum ImageEngine {
             if let dictionary = info.properties[group] as? [String: Any] { properties[group] = dictionary.filter { keys.contains($0.key) } }
         }
         properties[kCGImagePropertyIPTCDictionary as String] = [kCGImagePropertyIPTCKeywords as String: [CompressionMarker.value(preset)]]
-        CGImageDestinationAddImage(dst, image, properties as CFDictionary)
+        let outputImage = isOpaqueAlphaInfo(image.alphaInfo) ? image : (opaqueCopy(of: image) ?? image)
+        CGImageDestinationAddImage(dst, outputImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(dst) else { throw MediaFailure.invalid("Image finalization failed") }
         try stop.check()
         let out = try inspect(partial)

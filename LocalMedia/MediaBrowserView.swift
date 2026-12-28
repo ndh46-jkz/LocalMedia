@@ -326,12 +326,12 @@ struct MediaBrowserView: View {
             HStack {
                 Text("Đã chọn \(selectedIDs.count) mục")
                     .font(.subheadline.weight(.semibold))
-                if !canManual {
-                    Text("· dùng Nén tự động (>20)")
+                if selectedIDs.count >= 50 {
+                    Text("· số lượng lớn (Nén tự động)")
                         .font(.caption)
                         .foregroundStyle(.orange)
-                } else if selectedIDs.count >= 50 {
-                    Text("· số lượng lớn")
+                } else if !canManual {
+                    Text("· dùng Nén tự động (>20)")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }

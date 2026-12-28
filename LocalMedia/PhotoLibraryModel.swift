@@ -84,6 +84,7 @@ struct ThumbnailTickets {
     @Published var scanTotal: Int = 0
     private var scanTask: Task<Void, Never>?
     private var scanCancelled = false
+    private var scanStop = StopFlag()
     private(set) var scopeIDs: [String] = []
     private(set) var orderedIDs: [String] = []
     private var indexObserver: AnyCancellable?
@@ -126,13 +127,16 @@ struct ThumbnailTickets {
     }
     func pauseOrCancelSizeScan() {
         scanCancelled = true
+        scanStop.cancel()
         scanTask?.cancel()
         scanTask = nil
     }
     /// Public local-only byte count using PHAssetResourceManager streaming with network disabled.
     /// Does not use private KVC, does not download from iCloud, and does not write temp files or retain media data in RAM.
-    nonisolated static func localResourceByteCount(for asset: PHAsset) -> Int64? {
+    nonisolated static func localResourceByteCount(for choice: PhotoChoice, stop: StopFlag) -> Int64? {
+        let asset = choice.asset
         guard asset.mediaType == .image || asset.mediaType == .video else { return nil }
+        if (try? stop.check()) == nil { return nil }
         let resources = PHAssetResource.assetResources(for: asset)
         let descriptors = resources.map {
             PhotoResourceFact(role: PhotosAdapter.resourceRole($0.type), isRaw: false)
@@ -153,19 +157,30 @@ struct ThumbnailTickets {
         }
         let counter = ByteCounter()
         let done = DispatchSemaphore(value: 0)
-        _ = PHAssetResourceManager.default().requestData(for: resource, options: options, dataReceivedHandler: { chunk in
+        let manager = PHAssetResourceManager.default()
+        let requestID = manager.requestData(for: resource, options: options, dataReceivedHandler: { chunk in
             counter.add(chunk.count)
         }, completionHandler: { error in
             if error != nil { counter.fail() }
             done.signal()
         })
-        done.wait()
-        return counter.result()
+        var cancelledRequest = false
+        while done.wait(timeout: .now() + 0.1) == .timedOut {
+            if (try? stop.check()) == nil {
+                if !cancelledRequest {
+                    cancelledRequest = true
+                    manager.cancelDataRequest(requestID)
+                }
+            }
+        }
+        return cancelledRequest ? nil : counter.result()
     }
     func measureSizes(_ ids: [String]) {
         guard !measuringSizes, !ids.isEmpty else { return }
         measuringSizes = true
         scanCancelled = false
+        let currentStop = StopFlag()
+        scanStop = currentStop
         scanProgress = 0
         scanTotal = ids.count
         sizeMessage = "Đang quét dung lượng cục bộ 0/\(ids.count)…"
@@ -174,15 +189,18 @@ struct ThumbnailTickets {
             var pendingUpdates: [(id: String, bytes: Int64, modified: Date?)] = []
             var scannedKnown = 0
             var scannedUnknown = 0
+            var completedCount = 0
             for (i, id) in ids.enumerated() {
                 if scanCancelled || Task.isCancelled || UIApplication.shared.applicationState != .active { break }
                 if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject {
                     if let cached = CompressionIndex.shared.record(for: asset), cached.bytes > 0 {
                         scannedKnown += 1
                     } else {
+                        let choice = PhotoChoice(asset: asset)
                         let bytes = await Task.detached(priority: .utility) {
-                            PhotoLibraryModel.localResourceByteCount(for: asset)
+                            PhotoLibraryModel.localResourceByteCount(for: choice, stop: currentStop)
                         }.value
+                        if scanCancelled || Task.isCancelled { break }
                         if let bytes, bytes > 0 {
                             pendingUpdates.append((id: id, bytes: bytes, modified: asset.modificationDate))
                             scannedKnown += 1
@@ -191,27 +209,28 @@ struct ThumbnailTickets {
                         }
                     }
                 }
+                completedCount = i + 1
                 if pendingUpdates.count >= 25 {
                     for entry in pendingUpdates {
                         CompressionIndex.shared.update(id: entry.id, bytes: entry.bytes, modified: entry.modified)
                     }
                     pendingUpdates.removeAll(keepingCapacity: true)
                 }
-                let doneCount = i + 1
-                if doneCount == ids.count || Date().timeIntervalSince(lastUIUpdate) >= 0.3 {
+                if completedCount == ids.count || Date().timeIntervalSince(lastUIUpdate) >= 0.3 {
                     lastUIUpdate = Date()
-                    scanProgress = doneCount
-                    sizeMessage = "Quét cục bộ \(doneCount)/\(ids.count) · rõ \(scannedKnown) · chưa rõ \(scannedUnknown)"
+                    scanProgress = completedCount
+                    sizeMessage = "Quét cục bộ \(completedCount)/\(ids.count) · rõ \(scannedKnown) · chưa rõ \(scannedUnknown)"
                 }
             }
             for entry in pendingUpdates {
                 CompressionIndex.shared.update(id: entry.id, bytes: entry.bytes, modified: entry.modified)
             }
+            scanProgress = completedCount
             let wasCancelled = scanCancelled || Task.isCancelled
             measuringSizes = false
             scanTask = nil
             sizeMessage = wasCancelled
-                ? "Đã dừng quét (\(scanProgress)/\(ids.count)) · rõ \(scannedKnown) · giữ cache đã đọc."
+                ? "Đã dừng quét (\(completedCount)/\(ids.count)) · rõ \(scannedKnown) · giữ cache đã đọc."
                 : "Hoàn tất quét: rõ \(scannedKnown) · chưa rõ \(scannedUnknown) (mục chưa rõ nằm cuối)."
             if !selecting && (sortOrder == .largest || sortOrder == .smallest) {
                 reloadCurrentFilter()

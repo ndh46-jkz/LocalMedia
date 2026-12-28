@@ -188,6 +188,25 @@ struct HomeView: View {
                 .background(Color(.secondarySystemBackground))
             }
 
+            if batch.running || (batch.session != nil && batch.session?.ended == false) {
+                HStack(spacing: 10) {
+                    Image(systemName: batch.running ? "bolt.circle.fill" : "pause.circle.fill")
+                        .foregroundStyle(batch.running ? Color.accentColor : Color.orange)
+                    Text(batch.running ? "Phiên nén tự động đang chạy" : "Phiên nén tự động đang tạm dừng")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("Mở") {
+                        transferredBatchIDs = []
+                        showTransferredBatch = true
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.08))
+            }
+
             if !model.pending.isEmpty {
                 pendingQueueBanner
             }
@@ -236,6 +255,8 @@ struct HomeView: View {
                     transferredBatchIDs = result.photoIDs
                     if !transferredBatchIDs.isEmpty {
                         showTransferredBatch = true
+                    } else {
+                        model.friendlyError = ErrorPresenter.map("Không còn đọc được mục đã chọn trong Ảnh; kiểm tra quyền truy cập.")
                     }
                 }
                 .font(.caption.weight(.semibold))

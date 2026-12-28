@@ -100,6 +100,30 @@ final class Practical031Tests: XCTestCase {
             let friendly = ErrorPresenter.map(error.localizedDescription)
             XCTAssertTrue(friendly.title.contains("alpha") || friendly.message.contains("alpha"))
         }
+
+        // RGBA8 PNG screenshot whose alpha channel is 100% opaque (alpha == 255) must be ACCEPTED
+        let opaqueAlphaURL = root.appendingPathComponent("opaque-rgba-screenshot.png")
+        let opaqueAlphaCtx = CGContext(
+            data: nil,
+            width: 120,
+            height: 80,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        opaqueAlphaCtx.setFillColor(CGColor(red: 0.2, green: 0.6, blue: 0.3, alpha: 1.0))
+        opaqueAlphaCtx.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        let oaDst = CGImageDestinationCreateWithURL(opaqueAlphaURL as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(oaDst, opaqueAlphaCtx.makeImage()!, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(oaDst))
+
+        XCTAssertNoThrow(try ImageEngine.inspect(opaqueAlphaURL))
+        let oaOutDir = root.appendingPathComponent("out-opaque-rgba")
+        try FileManager.default.createDirectory(at: oaOutDir, withIntermediateDirectories: true)
+        let oaResult = try ImageEngine.run(source: opaqueAlphaURL, dir: oaOutDir, preset: .balanced, stop: StopFlag(), format: .original)
+        XCTAssertEqual(oaResult.output.pathExtension, "png")
+        XCTAssertEqual(oaResult.inputFormat, "PNG")
     }
 
     func testSelectionCounts12_20_50_3138NoAutoCap() {
