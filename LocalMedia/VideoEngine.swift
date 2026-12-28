@@ -205,7 +205,7 @@ enum VideoEngine {
         for track in [v, a].compactMap({ $0 }) {
             let media = track.segments.filter { !$0.isEmpty }
             guard media.count == 1, let segment = media.first,
-                  abs(segment.timeMapping.source.duration.seconds - segment.timeMapping.target.duration.seconds) < 0.0001,
+                  abs(segment.timeMapping.source.duration.seconds - segment.timeMapping.target.duration.seconds) <= VideoValidation.quantum(segment.timeMapping.source.duration, segment.timeMapping.target.duration),
                   track.segments.filter({ $0.isEmpty }).allSatisfy({ CMTimeRangeGetEnd($0.timeMapping.target) <= segment.timeMapping.target.start }) else { try reject("V_EDIT_TIMELINE", "Track hình/tiếng có edit, thay đổi tốc độ hoặc khoảng trống chưa hỗ trợ.") }
         }
         if let a {
@@ -278,7 +278,7 @@ enum VideoEngine {
             reader.add(out); writer.add(input)
             for association in info.diagnostic.tracks[auxiliary.index].associations {
                 let target = association == "metadataReferent.video" ? videoInput : audioInput
-                if let target { input.addTrackAssociation(withTrackOf: target, type: .metadataReferent) }
+                if let target { input.addTrackAssociation(withTrackOf: target, type: AVTrackAssociationType.metadataReferent.rawValue) }
             }
             pumps.append(Pump(input: input, output: out, stop: stop, reader: reader, writer: writer, group: group))
         }

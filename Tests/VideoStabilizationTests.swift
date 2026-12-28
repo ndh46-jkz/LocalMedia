@@ -118,7 +118,7 @@ enum StabilizationFixture {
             let specs: [[String: Any]] = [[kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: id, kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: kCMMetadataBaseDataType_UTF8 as String]]
             guard CMMetadataFormatDescriptionCreateWithMetadataSpecifications(allocator: kCFAllocatorDefault, metadataType: kCMMetadataFormatType_Boxed, metadataSpecifications: specs as CFArray, formatDescriptionOut: &desc) == noErr else { throw MediaFailure.invalid("Fixture metadata description") }
             let m = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: desc)
-            writer.add(m); m.addTrackAssociation(withTrackOf: input, type: .metadataReferent)
+            writer.add(m); m.addTrackAssociation(withTrackOf: input, type: AVTrackAssociationType.metadataReferent.rawValue)
             annotations.append((m, AVAssetWriterInputMetadataAdaptor(assetWriterInput: m), id))
         }
         guard writer.startWriting() else { throw MediaFailure.invalid("Fixture writer start") }

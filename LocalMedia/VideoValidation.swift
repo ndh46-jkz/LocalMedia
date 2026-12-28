@@ -5,10 +5,10 @@ import AudioToolbox
 
 /// P1 never changes geometry or cadence. Keep this contract next to the actual writer settings.
 struct VideoTransformation: Codable, Sendable {
-    let video = "HEVC; preserve every presentation frame and VFR PTS"
-    let audio = "AAC compressed passthrough; compare decoded PCM frames, not buffer packets"
-    let origin = "source timestamps; common zero session; explicit source essence end"
-    let changesFPS = false
+    var video = "HEVC; preserve every presentation frame and VFR PTS"
+    var audio = "AAC compressed passthrough; compare decoded PCM frames, not buffer packets"
+    var origin = "source timestamps; common zero session; explicit source essence end"
+    var changesFPS = false
 }
 struct DecodedTimeline: Codable, Sendable {
     var first: Double?, end: Double?, firstDTS: Double?, lastDTS: Double?
