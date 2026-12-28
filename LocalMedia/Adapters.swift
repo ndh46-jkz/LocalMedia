@@ -9,16 +9,18 @@ struct PhotoChoice: Identifiable, @unchecked Sendable {
 }
 /// Issued only after a new Photos resource matches the already validated ready file.
 /// Session-only: never replay deletion after relaunch or an uncertain completion.
-struct VerifiedPhotoCopy: Sendable {
+struct VerifiedPhotoCopy: Codable, Sendable {
     let sourceID: String, destinationID: String
     let sourceDigest: String, outputDigest: String
     let sourceBytes: Int64, outputBytes: Int64
     let sourceModified: Date?, destinationModified: Date?
-    var canReplace: Bool { sourceID != destinationID && Planner.hasSavings(source: sourceBytes, output: outputBytes) }
+    var minimumSavings: Int = 0
+    var canReplace: Bool { sourceID != destinationID && SavingsAssessment(source: sourceBytes, output: outputBytes, threshold: minimumSavings).status == .meets }
 }
 struct PhotoSaveOutcome: Sendable {
     let message: String
     var copy: VerifiedPhotoCopy? = nil
+    var destinationID: String? = nil
     var verified: Bool { message.hasPrefix("EXPORTED_VERIFIED") }
 }
 enum PhotosAdapter {
@@ -81,13 +83,17 @@ enum PhotosAdapter {
             return cancel
         }
     }
-    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String) async throws -> PhotoSaveOutcome {
+    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String, recordDestination: @escaping @Sendable (String) throws -> Void = { _ in }) async throws -> PhotoSaveOutcome {
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard permission == .authorized || permission == .limited else { throw MediaFailure.invalid("Photos permission denied. Save to local Files instead.") }
         try storage.state(dir, "exporting")
         let pending = PhotoCompletion()
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
+            pending.identifier = request.placeholderForCreatedAsset?.localIdentifier
+            if let id = pending.identifier {
+                do { try recordDestination(id) } catch { pending.error = error; return }
+            }
             let options = PHAssetResourceCreationOptions(); options.shouldMoveFile = false
             options.originalFilename = "\(basename)-LocalMedia-\(UUID().uuidString).\(result.output.pathExtension)"
             request.addResource(with: result.isVideo ? .video : .photo, fileURL: result.output, options: options)
@@ -99,6 +105,7 @@ enum PhotosAdapter {
             // Recovery never automatically repeats the creation request.
             try? storage.state(dir, "exporting", destinationID: pending.identifier)
         }
+        if let error = pending.error { throw error }
         guard let id = pending.identifier,
               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {
             try storage.state(dir, "unverified")
@@ -115,11 +122,11 @@ enum PhotosAdapter {
             let propsMatch = properties.essentialsMatch
             try storage.state(dir, expected == actual && propsMatch ? "verified" : "unverified")
             guard expected == actual && propsMatch else { return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: \(propertyDetail) Tệp hoặc thuộc tính chưa khớp; giữ bản gốc.") }
-            var outcome = PhotoSaveOutcome(message: "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại và xác minh bản nén.")
-            if let original, result.hasSavings {
+            var outcome = PhotoSaveOutcome(message: "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại và xác minh bản nén.", destinationID: id)
+            if let original, result.meetsThreshold {
                 let sourceHash = try await Task.detached { try result.sourceDigest ?? JobStorage.hash(result.source, stop: StopFlag()) }.value
                 outcome.copy = VerifiedPhotoCopy(sourceID: original.id, destinationID: id, sourceDigest: sourceHash, outputDigest: expected,
-                    sourceBytes: result.sourceBytes, outputBytes: result.outputBytes, sourceModified: original.asset.modificationDate, destinationModified: asset.modificationDate)
+                    sourceBytes: result.sourceBytes, outputBytes: result.outputBytes, sourceModified: original.asset.modificationDate, destinationModified: asset.modificationDate, minimumSavings: result.minimumSavings)
             }
             return outcome
         } catch {
@@ -167,22 +174,23 @@ enum PhotosAdapter {
                         verify: (@Sendable (VerifiedPhotoCopy, URL) async throws -> Bool)? = nil,
                         remove: @Sendable ([VerifiedPhotoCopy]) async throws -> Void = { try await deleteSources($0) }) async -> String {
         let sourceIDs = Set(copies.map(\.sourceID))
-        var eligible = [VerifiedPhotoCopy](), jobs = [URL](), deleteJobs = [URL](), seen = Set<String>()
+        var eligible = [VerifiedPhotoCopy](), jobs = [URL](), seen = Set<String>()
         defer { for job in jobs { try? storage.clean(job) } }
         for copy in copies where copy.canReplace && !sourceIDs.contains(copy.destinationID) && seen.insert(copy.sourceID).inserted {
             do {
-                let job = try storage.make(); jobs.append(job)
+                let job = try storage.make(); defer { try? storage.clean(job) }
                 try stop.check()
                 let matches: Bool
                 if let verify { matches = try await verify(copy, job) }
                 else { matches = try await verifyReplacement(copy, in: job, stop: stop) }
-                if matches { eligible.append(copy); deleteJobs.append(job) }
+                if matches { eligible.append(copy) }
             } catch { /* Any inability to re-read/hash the exact original and saved copy vetoes deletion. */ }
         }
         guard !eligible.isEmpty else { return "Đã giữ bản gốc: chưa có bản nén đủ điều kiện và được xác minh lại để thay thế." }
         do {
             try stop.check()
-            for job in deleteJobs { try storage.state(job, "deleting") }
+            let deletionJob = try storage.make(); jobs.append(deletionJob)
+            try storage.state(deletionJob, "deleting")
             await willDelete()
             try stop.check()
             try await remove(eligible)

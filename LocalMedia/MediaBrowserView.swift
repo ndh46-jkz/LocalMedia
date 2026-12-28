@@ -5,10 +5,11 @@ import UIKit
 struct MediaBrowserView: View {
     @ObservedObject var library: PhotoLibraryModel
     let pendingCount: Int
+    @ObservedObject var batch: AutomaticBatch
     let onQueue: ([PhotoChoice]) -> Void
 
     @State private var selectedIDs: [String] = []
-    @State private var selectedMap: [String: PhotoChoice] = [:]
+    @State private var selectedMap: [String: Bool] = [:]
     @State private var previewItem: PhotoChoice?
     @State private var showLimitAlert = false
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -25,6 +26,19 @@ struct MediaBrowserView: View {
     var body: some View {
         VStack(spacing: 0) {
             filterBar
+            HStack {
+                Picker("Trạng thái", selection: Binding(get: { library.compressionFilter }, set: { clearSelection(); library.selectCompression($0) })) { ForEach(GalleryCompressionFilter.allCases) { Text($0.title).tag($0) } }
+                Picker("Sắp xếp", selection: Binding(get: { library.sortOrder }, set: { clearSelection(); library.selectSort($0) })) { ForEach(GallerySort.allCases) { Text($0.title).tag($0) } }
+            }.font(.caption)
+            HStack {
+                Button("Chọn tất cả") { selectedIDs = library.orderedIDs; selectedMap = Dictionary(uniqueKeysWithValues: selectedIDs.map { ($0, true) }); library.setSelecting(true) }
+                Button("Bỏ chọn tất cả") { clearSelection() }
+                NavigationLink("Nén tự động") { AutomaticBatchView(batch: batch, library: library, selected: selectedIDs) }
+            }.font(.caption).padding(6)
+            Text("Chưa nén = chưa được LocalMedia nhận diện. Dung lượng chỉ có khi đã đọc thực tế; mục chưa biết ở cuối.").font(.caption2).foregroundStyle(.secondary)
+            if library.selectedAlbum != nil {
+                Picker("Loại trong album", selection: $library.albumMedia) { ForEach(BatchMedia.allCases) { Text($0.title).tag($0) } }.onChange(of: library.albumMedia) { _ in clearSelection(); library.reloadCurrentFilter() }
+            }
             if library.isLimitedAccess {
                 limitedBanner
             }
@@ -61,7 +75,7 @@ struct MediaBrowserView: View {
         HStack(spacing: 8) {
             if library.filter == .albums && library.selectedAlbum != nil {
                 Button {
-                    library.closeAlbum()
+                    clearSelection(); library.closeAlbum()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
@@ -74,7 +88,7 @@ struct MediaBrowserView: View {
 
             Picker("Lọc thư viện", selection: Binding(
                 get: { library.filter },
-                set: { library.selectFilter($0) }
+                set: { clearSelection(); library.selectFilter($0) }
             )) {
                 ForEach(LibraryFilter.allCases) { f in
                     Text(f.titleVI).tag(f)
@@ -186,7 +200,7 @@ struct MediaBrowserView: View {
             } else {
                 ForEach(library.albums) { album in
                     Button {
-                        library.openAlbum(album)
+                        clearSelection(); library.openAlbum(album)
                     } label: {
                         HStack {
                             Image(systemName: "rectangle.stack")
@@ -274,10 +288,11 @@ struct MediaBrowserView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Đã chọn \(selectedIDs.count) mục")
                     .font(.subheadline.weight(.semibold))
-                Text("Còn trống \(remainingSlots)/\(SelectionPolicy.maxQueueCount) chỗ trong hàng đợi")
+                Text("Thủ công tối đa 20; tự động không giới hạn 20/50 mục")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Button("Đọc dung lượng cục bộ") { library.measureSizes(selectedIDs) }.disabled(library.measuringSizes)
             Spacer()
             Button("Bỏ chọn") {
                 selectedIDs.removeAll()
@@ -287,7 +302,8 @@ struct MediaBrowserView: View {
             .buttonStyle(.bordered)
 
             Button {
-                let ordered = selectedIDs.compactMap { selectedMap[$0] }
+                guard selectedIDs.count + pendingCount <= SelectionPolicy.maxQueueCount else { showLimitAlert = true; return }
+                let ordered = library.choices(for: selectedIDs)
                 selectedIDs.removeAll()
                 selectedMap.removeAll()
                 onQueue(ordered)
@@ -305,6 +321,7 @@ struct MediaBrowserView: View {
         }
     }
 
+    private func clearSelection() { selectedIDs = []; selectedMap = [:]; library.setSelecting(false) }
     private func pruneRevokedSelection() {
         var idsToCheck = selectedIDs
         if let activePreviewID = previewItem?.id, !idsToCheck.contains(activePreviewID) {
@@ -331,15 +348,8 @@ struct MediaBrowserView: View {
             selectedIDs.removeAll { $0 == item.id }
             return
         }
-        guard SelectionPolicy.canToggleOn(
-            id: item.id,
-            currentSelected: Set(selectedIDs),
-            pendingCount: pendingCount
-        ) else {
-            showLimitAlert = true
-            return
-        }
-        selectedMap[item.id] = item
+        selectedMap[item.id] = true
+        library.setSelecting(true)
         selectedIDs.append(item.id)
     }
 }
@@ -352,6 +362,7 @@ private struct PhotoGridCell: View {
     let onTap: () -> Void
     let onPreview: () -> Void
 
+    @ObservedObject private var index = CompressionIndex.shared
     @State private var thumbnail: UIImage?
     @State private var thumbnailTicket: UUID?
     @State private var isCloudOnly = false
@@ -407,6 +418,11 @@ private struct PhotoGridCell: View {
                     }
                 }
 
+                VStack(alignment: .leading) {
+                    if let preset = index.record(for: choice.asset)?.preset { Text(preset.displayNameVI).font(.system(size: 9, weight: .semibold)).padding(3).background(.black.opacity(0.65), in: Capsule()).foregroundStyle(.white) }
+                    Spacer()
+                    HStack { Spacer(); Text(index.record(for: choice.asset).map { UIFormat.bytes($0.bytes) } ?? "? dung lượng").font(.system(size: 9)).padding(3).background(.black.opacity(0.6)).foregroundStyle(.white) }
+                }.padding(.leading, 3).padding(.top, 32).allowsHitTesting(false)
                 // Selection checkmark badge
                 ZStack {
                     Circle()

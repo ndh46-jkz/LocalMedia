@@ -20,6 +20,7 @@ struct Plan: Sendable {
     let bitrate: Int
     let estimatedBytes: Int64
     let explanation: String
+    var usedPreset: Preset = .balanced
     let transformation = VideoTransformation()
 }
 enum MediaFailure: LocalizedError {
@@ -47,11 +48,9 @@ enum Planner {
         let rate = max(100_000, min(ceiling, f.bitrate * 0.95))
         let bytes = (rate + f.audioRate) * f.duration / 8 * 1.04 + 65536
         guard bytes < Double(Int64.max), bytes.isFinite else { throw MediaFailure.unsupported("Size overflow") }
-        return Plan(bitrate: Int(rate), estimatedBytes: Int64(bytes), explanation: "HEVC, original resolution and VFR timestamps; audio retained. Size is an uncalibrated estimate, not a promise.")
+        return Plan(bitrate: Int(rate), estimatedBytes: Int64(bytes), explanation: "HEVC, original resolution and VFR timestamps; audio retained. Size is an uncalibrated estimate, not a promise.", usedPreset: preset)
     }
-    static func hasSavings(source: Int64, output: Int64) -> Bool {
-        source > 0 && output > 0 && output < source && source - output >= max(4096, Int64(Double(source) * 0.05))
-    }
+    static func hasSavings(source: Int64, output: Int64) -> Bool { source > 0 && output > 0 && output < source }
     static func diskRequired(stage: Int64, output: Int64, destinationCopy: Bool) throws -> Int64 {
         guard stage >= 0, output >= 0 else { throw MediaFailure.disk }
         let (copy, a) = output.multipliedReportingOverflow(by: destinationCopy ? 2 : 1)
