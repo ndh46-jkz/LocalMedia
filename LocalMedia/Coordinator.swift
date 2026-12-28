@@ -20,10 +20,14 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     @Published var warningAcknowledged = false
     @Published var exportAttempted = false
     @Published var preset: Preset = .balanced {
-        didSet { if let source { CompressionPreferences.shared.setPreset(preset, video: ["mov", "mp4"].contains(source.pathExtension)) } }
+        didSet { if let source { CompressionPreferences.shared.setPreset(preset, video: StagedMediaKind.isVideoURL(source)) } }
     }
-    @Published var hint: ContentHint = .auto
-    @Published var imageOutputFormat: ImageOutputFormat = .automatic
+    @Published var hint: ContentHint = CompressionPreferences.shared.lastVideoHint() {
+        didSet { CompressionPreferences.shared.setVideoHint(hint) }
+    }
+    @Published var imageOutputFormat: ImageOutputFormat = CompressionPreferences.shared.lastImageFormat() {
+        didSet { CompressionPreferences.shared.setImageFormat(imageOutputFormat) }
+    }
     @Published var activePresetUsed: Preset?
     @Published var activeHintUsed: ContentHint?
     @Published var lastSavedMessage: String?
@@ -65,6 +69,38 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         guard pending.count + urls.count <= SelectionPolicy.maxQueueCount else { enqueue(urls.map { .file($0) }); return }
         for url in urls { inputScopes[url, default: []].append(ScopedURLLease(url)) }
         enqueue(urls.map { .file($0) })
+    }
+    var queuedPhotoCount: Int {
+        pending.reduce(0) { count, item in
+            if case .photo = item { return count + 1 }
+            return count
+        }
+    }
+    /// Moves only Photos items from the manual queue to automatic batch, deduplicating and
+    /// revalidating current PhotoKit access. Files items remain untouched on HOLD with their leases.
+    func extractQueuedPhotoIDsForBatch() -> (photoIDs: [String], keptFilesCount: Int) {
+        var rawPhotoIDs: [String] = []
+        var keptFiles: [PendingSource] = []
+        var seen = Set<String>()
+        for item in pending {
+            switch item {
+            case .photo(let choice):
+                if seen.insert(choice.id).inserted { rawPhotoIDs.append(choice.id) }
+            case .file:
+                keptFiles.append(item)
+            }
+        }
+        pending = keptFiles
+        guard !rawPhotoIDs.isEmpty else { return ([], keptFiles.count) }
+        let fetch = PHAsset.fetchAssets(withLocalIdentifiers: rawPhotoIDs, options: nil)
+        var granted = Set<String>()
+        fetch.enumerateObjects { asset, _, _ in
+            if asset.mediaType == .image || asset.mediaType == .video {
+                granted.insert(asset.localIdentifier)
+            }
+        }
+        friendlyError = nil
+        return (rawPhotoIDs.filter { granted.contains($0) }, keptFiles.count)
     }
     func clearPendingSelection() {
         pending = []
@@ -129,6 +165,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         warningAcknowledged = false
         exportAttempted = false
         photosSaveSummary = nil
+        friendlyError = nil
         if lastSavedMessage == nil {
             phase = .idle
             stage = "Chọn ảnh hoặc video có sẵn trên máy"
@@ -167,7 +204,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                 do {
                     let staged = try await Task.detached { try FilesAdapter.stage(url, dir: job, stop: flag, scopeAlreadyHeld: lease.acquired) }.value
                     source = staged
-                    preset = CompressionPreferences.shared.lastPreset(video: ["mov", "mp4"].contains(staged.pathExtension))
+                    preset = CompressionPreferences.shared.lastPreset(video: StagedMediaKind.isVideoURL(staged))
                     sourceDescription = sourceBase
                     if let item = choice, CompressionIndex.shared.record(for: item.asset)?.preset != nil { sourceDescription = (sourceDescription ?? "") + " · Đã nén LocalMedia; cân nhắc khi nén lại" }
                     phase = .readyToCompress
@@ -189,7 +226,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         cloudChoice = nil
         importPhoto(item, consent: PhotoDownloadConsent(wifiOnly: downloadWiFiOnly))
     }
-    func importPhoto(_ item: PhotoChoice, consent: PhotoDownloadConsent? = nil) {
+    func importPhoto(_ item: PhotoChoice, consent: PhotoDownloadConsent? = nil, allowAutoCloudRetry: Bool = true) {
         guard PHAsset.fetchAssets(withLocalIdentifiers: [item.id], options: nil).firstObject != nil else {
             let msg = "Không còn đọc được mục đã chọn trong Ảnh; kiểm tra quyền truy cập."
             stage = msg
@@ -205,6 +242,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
             downloadProgress = consent == nil ? nil : 0
             stage = consent == nil ? "Đang đọc tài nguyên cục bộ từ Ảnh…" : "Đang tải bản gốc đã chọn từ iCloud…"
             Task {
+                var shouldAutoDownload = false
                 do {
                     let staged = try await Task.detached { [weak self] in
                         try PhotosAdapter.stage(item, dir: job, stop: flag, consent: consent, progress: { [weak self] value in
@@ -216,7 +254,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                         })
                     }.value
                     source = staged
-                    preset = CompressionPreferences.shared.lastPreset(video: ["mov", "mp4"].contains(staged.pathExtension))
+                    preset = CompressionPreferences.shared.lastPreset(video: StagedMediaKind.isVideoURL(staged))
                     let marker = await CompressionMarker.read(staged)
                     CompressionIndex.shared.update(id: item.id, bytes: try StagingFile.currentSize(staged), modified: item.asset.modificationDate, preset: marker)
                     let mediaLabel = item.asset.mediaType == .video ? "Video" : "Ảnh"
@@ -232,14 +270,22 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                 } catch {
                     handleFailure(error, job: job, clearSource: true)
                     if consent == nil && PhotoCloudPolicy.requiresDownload(error) {
-                        cloudChoice = item
-                        friendlyError = nil
-                        stage = "Bản gốc đã chọn cần được tải từ iCloud. Chờ bạn xác nhận."
+                        if allowAutoCloudRetry && CompressionPreferences.shared.cloudAutoDownload() {
+                            friendlyError = nil
+                            shouldAutoDownload = true
+                        } else {
+                            cloudChoice = item
+                            friendlyError = nil
+                            stage = "Bản gốc đã chọn cần được tải từ iCloud. Chờ bạn xác nhận."
+                        }
                     }
                     if consent != nil && (error as? MediaFailure) == nil { cloudChoice = item }
                 }
                 downloadProgress = nil
                 idle()
+                if shouldAutoDownload {
+                    importPhoto(item, consent: PhotoDownloadConsent(wifiOnly: downloadWiFiOnly), allowAutoCloudRetry: false)
+                }
             }
         } catch {
             handleFailure(error, job: nil, clearSource: false)
@@ -256,7 +302,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         Task {
             do {
                 let (text, summary) = try await Task.detached { () -> (String, PlanSummary) in
-                    if let src = CGImageSourceCreateWithURL(source as CFURL, nil), CGImageSourceGetType(src) != nil {
+                    if !StagedMediaKind.isVideoURL(source) {
                         let image = try ImageEngine.inspect(source)
                         let targetName = ImageEngine.formatName(try ImageEngine.outputType(image, format: imageFormat))
                         let text = "\(preset.rawValue): \(image.width)×\(image.height), \(targetName), lossy quality setting \(preset.quality). Original orientation/profile retained. Actual savings measured after encoding."
@@ -325,7 +371,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     let isImage: Bool
                     let videoInfo: VideoInfo?
                     let videoPlan: Plan?
-                    if let src = CGImageSourceCreateWithURL(source as CFURL, nil), CGImageSourceGetType(src) != nil {
+                    if !StagedMediaKind.isVideoURL(source) {
                         let image = try ImageEngine.inspect(source)
                         let targetName = ImageEngine.formatName(try ImageEngine.outputType(image, format: imageFormat))
                         isImage = true
