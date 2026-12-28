@@ -1,6 +1,6 @@
 import Foundation
 
-/// Technical facts only. Never store resource names, IDs, paths, values or metadata identifiers.
+/// Technical facts only. Never store resource names, asset IDs, paths or metadata values. Only recognized schema identifiers are logged.
 struct StructureDiagnostic: Codable, Sendable {
     var resources: [String] = []
     var selectedResource: String?
@@ -15,12 +15,18 @@ struct StructureDiagnostic: Codable, Sendable {
     var loadState: String?
     var loadedTrackCount: Int?
     var nativeErrors: [NativeErrorCode]?
+    var validation: ValidationDiagnostic?
 }
 struct TrackDiagnostic: Codable, Sendable {
     let role: String
     let codecs: [String]
     let segments: Int
     let formatCount: Int
+    var identifiers: [String] = []
+    var associations: [String] = []
+    var classification: String?
+    var start: Double?, end: Double?, duration: Double?
+    var timescale: Int32?
 }
 struct CompatibilityIssue: LocalizedError, Sendable {
     let code: String, reason: String
@@ -73,16 +79,23 @@ enum PhotoResourcePolicy {
     }
 }
 
-enum AuxiliaryRole: String, Sendable { case timedMetadata, motionMetadata, timecode }
+enum AuxiliaryRole: String, Sendable { case timedMetadata, motionMetadata, timecode, presentationMetadata }
 struct AuxiliaryTrack: Sendable {
     let index: Int, role: AuxiliaryRole
     let hasLocation: Bool
+    var preserve = false
 }
 enum TrackPolicy {
-    static func auxiliary(index: Int, type: String, codecs: [String], identifiers: [String], facts: StructureDiagnostic) throws -> AuxiliaryTrack {
+    static func auxiliary(index: Int, type: String, codecs: [String], identifiers: [String], associations: [String] = [], facts: StructureDiagnostic) throws -> AuxiliaryTrack {
         if type == "tmcd", !codecs.isEmpty, codecs.allSatisfy({ ["tmcd", "tc64", "cn32", "cn64"].contains($0) }) {
             return AuxiliaryTrack(index: index, role: .timecode, hasLocation: false)
         }
+        // MetadataReferent describes an annotation's subject, not a rendering dependency.
+        // All other association types require separate semantics (chapters, selections, etc.).
+        guard associations.allSatisfy({ $0 == "metadataReferent.video" || $0 == "metadataReferent.audio" }) else {
+            throw CompatibilityIssue(code: "V_AUX_ASSOCIATION", reason: "Track phụ có association chưa hỗ trợ; không tự bỏ.", facts: facts)
+        }
+        let essential: Set<String> = ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.location.iso6709", "mdta/com.apple.quicktime.creationdate"]
         let allowedPrefixes = ["mdta/com.apple.quicktime.camera.", "mdta/com.apple.quicktime.motion", "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.face", "mdta/com.apple.quicktime.location."]
         let allowedExact: Set<String> = ["mdta/com.apple.quicktime.make", "mdta/com.apple.quicktime.model", "mdta/com.apple.quicktime.software", "mdta/com.apple.quicktime.creationdate"]
         let forbidden = ["cinematic", "depth", "disparity", "spatial", "stereo", "hdr", "orientation", "intrinsic_matrix", "extrinsic_matrix"]
@@ -90,14 +103,32 @@ enum TrackPolicy {
         let annotations: Set<String> = ["mdta/com.apple.quicktime.camera.intrinsic_matrix", "mdta/com.apple.quicktime.camera.extrinsic_matrix"]
         let recognized = !identifiers.isEmpty && identifiers.allSatisfy { id in
             let lower = id.lowercased()
-            if annotations.contains(lower) { return true }
+            if annotations.contains(lower) || essential.contains(lower) { return true }
             return !forbidden.contains(where: { lower.contains($0) }) && (allowedExact.contains(lower) || allowedPrefixes.contains(where: { lower.hasPrefix($0) }))
         }
         guard type == "meta", !codecs.isEmpty, codecs.allSatisfy({ ["mebx", "mett", "metx"].contains($0) }), recognized else {
             let code = ["text", "sbtl", "subt", "clcp"].contains(type) ? "V_AUX_CONTENT" : "V_AUX_UNKNOWN"
             throw CompatibilityIssue(code: code, reason: "Track #\(index) (\(type), codec \(codecs.joined(separator: ",")), \(identifiers.count) định danh): chưa xác minh được vai trò hoặc mang nội dung cần giữ; không tự loại bỏ.", facts: facts)
         }
-        return AuxiliaryTrack(index: index, role: identifiers.contains(where: { $0.lowercased().contains("motion") }) ? .motionMetadata : .timedMetadata,
-                              hasLocation: identifiers.contains(where: { $0.lowercased().contains("location") }))
+        return AuxiliaryTrack(index: index, role: identifiers.contains(where: { essential.contains($0.lowercased()) }) ? .presentationMetadata : identifiers.contains(where: { $0.lowercased().contains("motion") }) ? .motionMetadata : .timedMetadata,
+                              hasLocation: identifiers.contains(where: { $0.lowercased() == "mdta/com.apple.quicktime.location.iso6709" }),
+                              preserve: identifiers.contains(where: { essential.contains($0.lowercased()) }))
+    }
+}
+
+/// Unknown strings may embed user data. Report their count, never arbitrary identifier text.
+enum MetadataSchemaDiagnostic {
+    static func names(_ identifiers: [String]) -> [String] {
+        identifiers.prefix(64).map { id in
+            let lower = id.lowercased()
+            let exact: Set<String> = [
+                "mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.location.iso6709",
+                "mdta/com.apple.quicktime.make", "mdta/com.apple.quicktime.model", "mdta/com.apple.quicktime.software", "mdta/com.apple.quicktime.creationdate",
+                "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.face", "mdta/com.apple.quicktime.motion",
+                "mdta/com.apple.quicktime.camera.identifier", "mdta/com.apple.quicktime.camera.intrinsic_matrix", "mdta/com.apple.quicktime.camera.extrinsic_matrix",
+                "mdta/com.apple.quicktime.camera.framereadouttimeinmicroseconds", "mdta/com.apple.quicktime.camera.lens_stabilization_info"]
+            guard exact.contains(lower) else { return "unrecognized_identifier_redacted" }
+            return lower
+        }
     }
 }

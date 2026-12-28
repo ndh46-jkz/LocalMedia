@@ -26,6 +26,9 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     @Published var activeHintUsed: ContentHint?
     @Published var lastSavedMessage: String?
     @Published var photosSaveSummary: String?
+    @Published var cloudChoice: PhotoChoice?
+    @Published var downloadWiFiOnly = true
+    @Published var downloadProgress: Double?
 
     let storage: JobStorage
     var dir: URL?
@@ -83,11 +86,11 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         pending += items
         friendlyError = nil
         lastSavedMessage = nil
-        if !busy && source == nil { next() }
+        if !busy && cloudChoice == nil && source == nil { next() }
     }
 
     func next() {
-        guard !busy, source == nil, !pending.isEmpty else { return }
+        guard !busy, cloudChoice == nil, source == nil, !pending.isEmpty else { return }
         switch pending.removeFirst() {
         case .file(let url): importFile(url)
         case .photo(let item): importPhoto(item)
@@ -108,6 +111,8 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     func release() {
         guard !busy else { return }
         if let dir { try? storage.clean(dir) }
+        cloudChoice = nil
+        downloadProgress = nil
         dir = nil
         source = nil
         sourceDescription = nil
@@ -172,9 +177,15 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         }
     }
 
-    func importPhoto(_ item: PhotoChoice) {
+    func dismissCloudChoice() { cloudChoice = nil; resetError() }
+    func confirmCloudDownload() {
+        guard !busy, let item = cloudChoice else { return }
+        cloudChoice = nil
+        importPhoto(item, consent: PhotoDownloadConsent(wifiOnly: downloadWiFiOnly))
+    }
+    func importPhoto(_ item: PhotoChoice, consent: PhotoDownloadConsent? = nil) {
         guard PHAsset.fetchAssets(withLocalIdentifiers: [item.id], options: nil).firstObject != nil else {
-            let msg = "Photos resource unavailable locally or permission denied. Download independently, or use local Files."
+            let msg = "Không còn đọc được mục đã chọn trong Ảnh; kiểm tra quyền truy cập."
             stage = msg
             friendlyError = ErrorPresenter.map(msg)
             phase = .failed
@@ -185,10 +196,19 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
             sourceBase = ExportName.base(PHAssetResource.assetResources(for: item.asset).first?.originalFilename ?? "LocalMedia")
             choice = item
             phase = .staging
-            stage = "Đang đọc tài nguyên cục bộ từ Ảnh…"
+            downloadProgress = consent == nil ? nil : 0
+            stage = consent == nil ? "Đang đọc tài nguyên cục bộ từ Ảnh…" : "Đang tải bản gốc đã chọn từ iCloud…"
             Task {
                 do {
-                    let staged = try await Task.detached { try PhotosAdapter.stage(item, dir: job, stop: flag) }.value
+                    let staged = try await Task.detached { [weak self] in
+                        try PhotosAdapter.stage(item, dir: job, stop: flag, consent: consent, progress: { [weak self] value in
+                            Task { @MainActor [weak self] in
+                                guard let self, self.dir == job, self.busy, self.phase == .staging, self.downloadProgress != nil, consent != nil else { return }
+                                self.downloadProgress = value
+                                self.stage = "Đang tải bản gốc đã chọn: \(Int(value * 100))%"
+                            }
+                        })
+                    }.value
                     source = staged
                     let mediaLabel = item.asset.mediaType == .video ? "Video" : "Ảnh"
                     let dim = UIFormat.dimensions(width: item.asset.pixelWidth, height: item.asset.pixelHeight)
@@ -201,7 +221,14 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     stage = "Đã sẵn sàng. Chọn mức nén rồi bấm Bắt đầu nén."
                 } catch {
                     handleFailure(error, job: job, clearSource: true)
+                    if consent == nil && PhotoCloudPolicy.requiresDownload(error) {
+                        cloudChoice = item
+                        friendlyError = nil
+                        stage = "Bản gốc đã chọn cần được tải từ iCloud. Chờ bạn xác nhận."
+                    }
+                    if consent != nil && (error as? MediaFailure) == nil { cloudChoice = item }
                 }
+                downloadProgress = nil
                 idle()
             }
         } catch {

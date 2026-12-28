@@ -38,7 +38,7 @@ enum PhotosAdapter {
         fetch.enumerateObjects { a, _, _ in result.append(PhotoChoice(asset: a)) }
         return result
     }
-    static func stage(_ choice: PhotoChoice, dir: URL, stop: StopFlag) throws -> URL {
+    static func stage(_ choice: PhotoChoice, dir: URL, stop: StopFlag, consent: PhotoDownloadConsent? = nil, progress: @escaping @Sendable (Double) -> Void = { _ in }) throws -> URL {
         let asset = choice.asset, resources = PHAssetResource.assetResources(for: choice.asset)
         var facts = StructureDiagnostic(resources: resources.map { resourceRole($0.type) }, assetSubtypeBits: UInt64(asset.mediaSubtypes.rawValue))
         func reject(_ code: String, _ reason: String) throws -> Never { throw CompatibilityIssue(code: code, reason: reason, facts: facts) }
@@ -57,11 +57,16 @@ enum PhotosAdapter {
         if asset.mediaType == .video && asset.mediaSubtypes.rawValue & PhotoSubtypeCompatibility.screenRecording != 0 { facts.notes.append("subtype.screen_recording_compat") }
         facts.stage = "photos.resource_selected"
         StructureLog.shared.record("P_SELECTED", facts)
-        let options = PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed = false
+        let wifiGuard = consent?.wifiOnly == true ? try PhotoWiFiGuard(stop: stop) : nil
+        let options = PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed = consent != nil
+        options.progressHandler = { value in if value.isFinite { progress(min(1, max(0, value))) } }
+        facts.notes.append(consent == nil ? "network.local_first" : (consent!.wifiOnly ? "network.authorized_wifi_guard" : "network.authorized_selected_original"))
         let manager = PHAssetResourceManager.default()
-        return try PhotoResourceCopy.stage(in: dir, expectedVideo: asset.mediaType == .video, stop: stop, facts: facts) { receive, complete in
+        return try PhotoResourceCopy.stage(in: dir, expectedVideo: asset.mediaType == .video, stop: stop, facts: facts, accessCheck: { try wifiGuard?.check() }) { receive, complete in
             let request = manager.requestData(for: resource, options: options, dataReceivedHandler: receive, completionHandler: complete)
-            return { manager.cancelDataRequest(request) }
+            let cancel: PhotoResourceCopy.Cancel = { manager.cancelDataRequest(request) }
+            wifiGuard?.attach(cancel)
+            return cancel
         }
     }
     static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String) async throws -> String {
