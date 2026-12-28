@@ -21,9 +21,11 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     @Published var exportAttempted = false
     @Published var preset: Preset = .balanced
     @Published var hint: ContentHint = .auto
+    @Published var imageOutputFormat: ImageOutputFormat = .automatic
     @Published var activePresetUsed: Preset?
     @Published var activeHintUsed: ContentHint?
     @Published var lastSavedMessage: String?
+    @Published var photosSaveSummary: String?
 
     let storage: JobStorage
     var dir: URL?
@@ -99,6 +101,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         activeHintUsed = nil
         warningAcknowledged = false
         exportAttempted = false
+        photosSaveSummary = nil
         if lastSavedMessage == nil {
             phase = .idle
             stage = "Chọn ảnh hoặc video có sẵn trên máy"
@@ -187,7 +190,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
 
     func previewPlan() {
         guard !busy, let source else { return }
-        let preset = preset, hint = hint
+        let preset = preset, hint = hint, imageFormat = imageOutputFormat
         busy = true
         phase = .inspecting
         friendlyError = nil
@@ -197,10 +200,11 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                 let (text, summary) = try await Task.detached { () -> (String, PlanSummary) in
                     if let src = CGImageSourceCreateWithURL(source as CFURL, nil), CGImageSourceGetType(src) != nil {
                         let image = try ImageEngine.inspect(source)
-                        let text = "\(preset.rawValue): \(image.width)×\(image.height), same format, lossy quality setting \(preset.quality). Original orientation/profile retained. Actual savings measured after encoding."
+                        let targetName = ImageEngine.formatName(try ImageEngine.outputType(image, format: imageFormat))
+                        let text = "\(preset.rawValue): \(image.width)×\(image.height), \(targetName), lossy quality setting \(preset.quality). Original orientation/profile retained. Actual savings measured after encoding."
                         let summary = PlanSummary(
                             title: "\(preset.displayNameVI) · \(UIFormat.dimensions(width: image.width, height: image.height))",
-                            subtitle: "Giữ định dạng gốc, hướng xoay và hệ màu. Nén có mất dữ liệu (chất lượng \(Int((preset.quality * 100).rounded()))%).",
+                            subtitle: "Đầu ra \(targetName), giữ kích thước, hướng xoay và profile màu. Nén có mất dữ liệu.",
                             estimatedBytes: nil,
                             requestedBitrate: nil,
                             isVideo: false
@@ -226,6 +230,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
             } catch {
                 planText = ""
                 planSummary = nil
+                if let issue = error as? CompatibilityIssue { StructureLog.shared.record(issue.code, issue.facts) }
                 friendlyError = ErrorPresenter.map(error.localizedDescription)
                 phase = .failed
                 stage = error.localizedDescription
@@ -248,7 +253,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         stop = StopFlag()
         friendlyError = nil
         UIApplication.shared.isIdleTimerDisabled = true
-        let flag = stop, chosenPreset = preset, chosenHint = hint, storage = storage
+        let flag = stop, chosenPreset = preset, chosenHint = hint, storage = storage, imageFormat = imageOutputFormat
         let started = Date()
         phase = .inspecting
         stage = "Đang kiểm tra, lập kế hoạch và nén…"
@@ -263,13 +268,14 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     let videoPlan: Plan?
                     if let src = CGImageSourceCreateWithURL(source as CFURL, nil), CGImageSourceGetType(src) != nil {
                         let image = try ImageEngine.inspect(source)
+                        let targetName = ImageEngine.formatName(try ImageEngine.outputType(image, format: imageFormat))
                         isImage = true
                         videoInfo = nil
                         videoPlan = nil
-                        planText = "\(chosenPreset.rawValue): \(image.width)×\(image.height), same format, lossy quality setting \(chosenPreset.quality). Original orientation/profile retained. Actual savings measured after encoding."
+                        planText = "\(chosenPreset.rawValue): \(image.width)×\(image.height), \(targetName), lossy quality setting \(chosenPreset.quality). Original orientation/profile retained. Actual savings measured after encoding."
                         planSummary = PlanSummary(
                             title: "\(chosenPreset.displayNameVI) · \(UIFormat.dimensions(width: image.width, height: image.height))",
-                            subtitle: "Giữ định dạng gốc, hướng xoay và hệ màu. Nén có mất dữ liệu (chất lượng \(Int((chosenPreset.quality * 100).rounded()))%).",
+                            subtitle: "Đầu ra \(targetName), giữ kích thước, hướng xoay và profile màu. Nén có mất dữ liệu.",
                             estimatedBytes: nil,
                             requestedBitrate: nil,
                             isVideo: false
@@ -294,7 +300,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     let before = try JobStorage.hash(source, stop: flag)
                     let output: MediaResult
                     if isImage {
-                        output = try ImageEngine.run(source: source, dir: dir, preset: chosenPreset, stop: flag)
+                        output = try ImageEngine.run(source: source, dir: dir, preset: chosenPreset, stop: flag, format: imageFormat)
                     } else {
                         output = try VideoEngine.run(source: source, dir: dir, info: videoInfo!, plan: videoPlan!, stop: flag)
                     }
@@ -394,7 +400,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         guard !busy, let source, let dir, !planText.isEmpty else { return }
         busy = true
         UIApplication.shared.isIdleTimerDisabled = true
-        let flag = stop, preset = preset, hint = hint, storage = storage
+        let flag = stop, preset = preset, hint = hint, storage = storage, imageFormat = imageOutputFormat
         let started = Date()
         phase = .encoding
         friendlyError = nil
@@ -406,7 +412,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     let before = try JobStorage.hash(source, stop: flag)
                     let result: MediaResult
                     if CGImageSourceCreateWithURL(source as CFURL, nil) != nil {
-                        result = try ImageEngine.run(source: source, dir: dir, preset: preset, stop: flag)
+                        result = try ImageEngine.run(source: source, dir: dir, preset: preset, stop: flag, format: imageFormat)
                     } else {
                         let info = try VideoEngine.inspect(source)
                         let plan = try Planner.video(info.facts, preset: preset, hint: hint)
@@ -443,7 +449,8 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     }
 
     func savePhotos() {
-        guard !busy, !exportAttempted, warningAcknowledged, let result, let dir else { return }
+        guard !busy, !exportAttempted, let result, let dir,
+              warningAcknowledged || !result.requiresWarningAcknowledgment else { return }
         busy = true
         exportAttempted = true
         phase = .saving
@@ -452,12 +459,13 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         Task {
             do {
                 stage = try await PhotosAdapter.save(result, original: choice, dir: dir, storage: storage, basename: sourceBase)
+                photosSaveSummary = stage.replacingOccurrences(of: "EXPORTED_VERIFIED: ", with: "").replacingOccurrences(of: "EXPORTED_UNVERIFIED: ", with: "")
             } catch {
                 stage = "EXPORT_UNKNOWN/FAILED: check Photos before retrying; commit may be uncertain."
             }
             idle()
             if stage.hasPrefix("EXPORTED_VERIFIED") {
-                lastSavedMessage = "Đã lưu bản sao mới vào Ảnh và kiểm chứng hash thành công."
+                lastSavedMessage = stage.replacingOccurrences(of: "EXPORTED_VERIFIED: ", with: "Đã lưu bản sao vào Ảnh. ")
                 phase = .savedVerified
                 release()
             } else {
@@ -468,7 +476,8 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     }
 
     func saveFiles(_ folder: URL) {
-        guard !busy, !exportAttempted, warningAcknowledged, let result, let dir else { return }
+        guard !busy, !exportAttempted, let result, let dir,
+              warningAcknowledged || !result.requiresWarningAcknowledgment else { return }
         busy = true
         exportAttempted = true
         phase = .saving
@@ -496,6 +505,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     }
 
     private func handleFailure(_ error: Error, job: URL?, clearSource: Bool) {
+        if let issue = error as? CompatibilityIssue { StructureLog.shared.record(issue.code, issue.facts) }
         let raw = error.localizedDescription
         stage = raw
         if let failure = error as? MediaFailure, case .cancelled = failure {

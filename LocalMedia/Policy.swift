@@ -142,7 +142,7 @@ struct DiagnosticRecord: Codable, Sendable {
             try JSONEncoder().encode(records).write(to: url, options: .atomic)
         } catch { /* Diagnostic persistence must never turn an unverified job into success. */ }
     }
-    static func clear() { try? Data("[]".utf8).write(to: url, options: .atomic) }
+    static func clear() { StructureLog.shared.clear(); try? Data("[]".utf8).write(to: url, options: .atomic) }
 }
 enum ExportName {
     static func base(_ name: String) -> String {

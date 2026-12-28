@@ -353,6 +353,7 @@ private struct PhotoGridCell: View {
     let onPreview: () -> Void
 
     @State private var thumbnail: UIImage?
+    @State private var thumbnailTicket: UUID?
     @State private var isCloudOnly = false
 
     private var isVideo: Bool { choice.asset.mediaType == .video }
@@ -466,13 +467,16 @@ private struct PhotoGridCell: View {
             .onAppear {
                 let scale = UIScreen.main.scale
                 let px = CGSize(width: max(80, side * scale), height: max(80, side * scale))
-                library.requestThumbnail(for: choice, targetSize: px) { image, inCloud in
-                    self.thumbnail = image
+                if let thumbnailTicket { library.cancelThumbnail(ticket: thumbnailTicket) }
+                thumbnailTicket = library.requestThumbnail(for: choice, targetSize: px) { image, inCloud in
+                    if let image { self.thumbnail = image }
                     self.isCloudOnly = inCloud
                 }
             }
             .onDisappear {
-                library.cancelThumbnail(for: choice.id)
+                if let thumbnailTicket { library.cancelThumbnail(ticket: thumbnailTicket) }
+                thumbnailTicket = nil
+                thumbnail = nil
             }
         }
         .aspectRatio(1, contentMode: .fit)
@@ -485,7 +489,7 @@ private struct PhotoGridCell: View {
         let kind = isVideo ? "Video dài \(UIFormat.duration(choice.asset.duration))" : "Ảnh"
         let dim = "\(choice.asset.pixelWidth) nhân \(choice.asset.pixelHeight)"
         let sel = isSelected ? ", đã chọn" : ""
-        let cloud = isCloudOnly ? ", không có bản gốc trên máy" : ""
+        let cloud = isCloudOnly ? ", bản gốc chưa xác minh cục bộ" : ""
         return "\(kind), \(dim)\(sel)\(cloud)"
     }
 }
@@ -495,6 +499,7 @@ private struct PhotoAssetPreviewSheet: View {
     let library: PhotoLibraryModel
     @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
+    @State private var thumbnailTicket: UUID?
     @State private var isCloudOnly = false
 
     var body: some View {
@@ -559,14 +564,15 @@ private struct PhotoAssetPreviewSheet: View {
             loadPreview()
         }
         .onDisappear {
-            library.cancelThumbnail(for: choice.id)
+            if let thumbnailTicket { library.cancelThumbnail(ticket: thumbnailTicket) }
         }
     }
 
     private func loadPreview() {
         let size = CGSize(width: 900, height: 900)
-        library.requestThumbnail(for: choice, targetSize: size, deliveryMode: .highQualityFormat) { img, inCloud in
-            self.image = img
+        if let thumbnailTicket { library.cancelThumbnail(ticket: thumbnailTicket) }
+        thumbnailTicket = library.requestThumbnail(for: choice, targetSize: size, deliveryMode: .highQualityFormat) { img, inCloud in
+            if let img { self.image = img }
             self.isCloudOnly = inCloud
         }
     }

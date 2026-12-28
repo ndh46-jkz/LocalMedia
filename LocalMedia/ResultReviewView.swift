@@ -13,6 +13,7 @@ struct ResultReviewView: View {
     @State private var showRetrySheet = false
     @State private var retryPreset: Preset = .balanced
     @State private var retryHint: ContentHint = .auto
+    @State private var retryImageFormat: ImageOutputFormat = .automatic
 
     private var summary: MetadataSummary {
         MetadataSummary.summarize(result.fields)
@@ -31,7 +32,7 @@ struct ResultReviewView: View {
                 if !result.isVideo || model.canRetryOnCurrentSource {
                     retryCard
                 }
-                warningAckCard
+                if result.requiresWarningAcknowledgment { warningAckCard }
                 actionButtons
             }
             .padding(.horizontal, 16)
@@ -43,6 +44,7 @@ struct ResultReviewView: View {
         .onAppear {
             retryPreset = model.activePresetUsed ?? model.preset
             retryHint = model.activeHintUsed ?? model.hint
+            retryImageFormat = model.imageOutputFormat
         }
         .fullScreenCover(isPresented: $showFullScreenImage) {
             FullScreenImageViewer(
@@ -54,9 +56,11 @@ struct ResultReviewView: View {
             RetryPresetSheet(
                 preset: $retryPreset,
                 hint: $retryHint,
+                imageFormat: $retryImageFormat,
                 isVideo: result.isVideo,
                 onConfirm: {
                     showRetrySheet = false
+                    model.imageOutputFormat = retryImageFormat
                     model.retryCompression(preset: retryPreset, hint: retryHint)
                 }
             )
@@ -90,6 +94,9 @@ struct ResultReviewView: View {
                 sizeTile(title: "Bản nén", value: UIFormat.bytes(result.outputBytes), accent: result.hasSavings)
             }
 
+            if !result.isVideo {
+                Text("Định dạng: \(result.inputFormat ?? "Ảnh nguồn") → \(result.output.pathExtension.uppercased())").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 Text(UIFormat.savingsText(source: result.sourceBytes, output: result.outputBytes))
                     .font(.subheadline.weight(.semibold))
@@ -170,22 +177,29 @@ struct ResultReviewView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Metadata & độ an toàn", systemImage: "info.bubble")
                 .font(.subheadline.weight(.semibold))
-            Text(summary.headlineVI)
-                .font(.subheadline)
-            Text(result.isVideo
-                 ? "Chỉ đọc lại các trường AVFoundation nhìn thấy. Dữ liệu riêng hoặc khoảng trống nội bộ cần kiểm chứng thêm trên thiết bị."
-                 : "Chỉ đối chiếu các trường nhận diện được. Dữ liệu XMP, MakerNotes hoặc thông tin phụ không rõ nguồn gốc chưa được xác minh.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            ForEach(EssentialKind.allCases.filter { result.isVideo || $0 != .audiovisual }) { kind in
+                let item = PracticalMetadataPolicy.summary(kind, fields: result.comparisonFields)
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(kind.titleVI, systemImage: item.verified ? "checkmark.circle" : (item.needsAttention ? "exclamationmark.triangle" : "info.circle"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(item.needsAttention ? Color.orange : Color.primary)
+                    Text(essentialMessage(item)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let message = model.photosSaveSummary {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Khi lưu vào Ảnh, ngày chụp/vị trí từ thư viện nguồn được thiết lập rồi đọc lại khi có quyền. Ngày thêm vào thư viện vẫn là mới; không hứa giữ thứ tự theo ngày thêm.")
+                .font(.caption).foregroundStyle(.secondary)
 
-            DisclosureGroup("Xem chi tiết metadata (\(result.fields.count) trường)") {
+            DisclosureGroup("Chi tiết kỹ thuật metadata (\(result.comparisonFields.count) trường)") {
                 VStack(alignment: .leading, spacing: 10) {
                     if result.fields.isEmpty {
                         Text("Không phát hiện trường metadata đọc được qua ImageIO / AVFoundation.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(result.fields) { field in
+                        ForEach(result.comparisonFields) { field in
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     Text(field.key)
@@ -211,6 +225,8 @@ struct ResultReviewView: View {
                             Divider()
                         }
                     }
+                    ForEach(Array(result.technicalNotes.enumerated()), id: \.offset) { _, note in Text(note).font(.caption2).foregroundStyle(.secondary) }
+                    Text("MakerNotes, XMP tùy biến và metadata chuyên sâu là best-effort, không gây chặn lưu. \(result.warning)").font(.caption2).foregroundStyle(.secondary)
                     Text("Giải mã toàn bộ chỉ kiểm tra khả năng đọc, không đảm bảo chất lượng thị giác. Thuộc tính thư viện Ảnh (ngày, vị trí, yêu thích) chỉ được yêu cầu chép khi tạo bản sao mới và không được đảm bảo nếu kết quả lưu chưa xác minh (EXPORTED_UNVERIFIED / EXPORT_UNKNOWN).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -249,7 +265,7 @@ struct ResultReviewView: View {
     private var warningAckCard: some View {
         Toggle(isOn: $model.warningAcknowledged) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Tôi đã xem kết quả và cảnh báo metadata")
+                Text(result.hasSavings ? "Tôi đồng ý lưu dù thông tin thiết yếu chưa được bảo toàn đầy đủ" : "Tôi vẫn muốn lưu bản sao dù không tiết kiệm đáng kể")
                     .font(.subheadline.weight(.semibold))
                 Text("LocalMedia luôn lưu thành bản sao mới, không bao giờ xóa hoặc ghi đè bản gốc.")
                     .font(.caption)
@@ -275,7 +291,7 @@ struct ResultReviewView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(!model.warningAcknowledged || model.busy || model.exportAttempted)
+            .disabled((result.requiresWarningAcknowledgment && !model.warningAcknowledged) || model.busy || model.exportAttempted)
 
             Button {
                 onRequestFilesExport()
@@ -285,7 +301,7 @@ struct ResultReviewView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .disabled(!model.warningAcknowledged || model.busy || model.exportAttempted)
+            .disabled((result.requiresWarningAcknowledgment && !model.warningAcknowledged) || model.busy || model.exportAttempted)
 
             Button(role: .cancel) {
                 onDismiss()
@@ -307,6 +323,13 @@ struct ResultReviewView: View {
         .padding(.bottom, 16)
     }
 
+    private func essentialMessage(_ item: EssentialSummary) -> String {
+        if !item.verified && !item.needsAttention, let original = model.choice?.asset {
+            if item.kind == .captureTime && original.creationDate != nil { return "Có ngày chụp trong Ảnh; sẽ chép khi lưu, chưa xác minh bản lưu." }
+            if item.kind == .location && original.location != nil { return "Có vị trí trong Ảnh; sẽ chép khi lưu, chưa xác minh bản lưu." }
+        }
+        return item.message
+    }
     private func fieldColor(_ state: FieldState) -> Color {
         switch state {
         case .preserved: .green
@@ -412,6 +435,7 @@ struct FullScreenImageViewer: View {
 private struct RetryPresetSheet: View {
     @Binding var preset: Preset
     @Binding var hint: ContentHint
+    @Binding var imageFormat: ImageOutputFormat
     let isVideo: Bool
     let onConfirm: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -437,6 +461,13 @@ private struct RetryPresetSheet: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                        }
+                    }
+                }
+                if !isVideo {
+                    Section("Định dạng ảnh đầu ra") {
+                        Picker("Định dạng", selection: $imageFormat) {
+                            ForEach(ImageOutputFormat.allCases) { format in Text(format.titleVI).tag(format) }
                         }
                     }
                 }

@@ -1,5 +1,6 @@
 @preconcurrency import Photos
 import Foundation
+import UniformTypeIdentifiers
 
 struct PhotoChoice: Identifiable, @unchecked Sendable {
     let asset: PHAsset
@@ -7,6 +8,26 @@ struct PhotoChoice: Identifiable, @unchecked Sendable {
     var title: String { "\(asset.mediaType == .video ? "Video" : "Photo") · \(asset.pixelWidth)×\(asset.pixelHeight) · \(asset.creationDate?.formatted() ?? "Unknown date")" }
 }
 enum PhotosAdapter {
+    static func resourceRole(_ type: PHAssetResourceType) -> String {
+        if #available(iOS 17.0, *) {
+            if type == .adjustmentBaseVideo { return "adjustmentBaseVideo" }
+            if type == .photoProxy { return "photoProxy" }
+        }
+        return switch type {
+        case .photo: "photo"
+        case .video: "video"
+        case .audio: "audio"
+        case .alternatePhoto: "alternatePhoto"
+        case .fullSizePhoto: "fullSizePhoto"
+        case .fullSizeVideo: "fullSizeVideo"
+        case .adjustmentData: "adjustmentData"
+        case .adjustmentBasePhoto: "adjustmentBasePhoto"
+        case .pairedVideo: "pairedVideo"
+        case .fullSizePairedVideo: "pairedVideo.fullSize"
+        case .adjustmentBasePairedVideo: "pairedVideo.adjustmentBase"
+        default: "unknownResource"
+        }
+    }
     static func list() async -> [PhotoChoice] {
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard permission == .authorized || permission == .limited else { return [] }
@@ -19,9 +40,21 @@ enum PhotosAdapter {
     }
     static func stage(_ choice: PhotoChoice, dir: URL, stop: StopFlag) throws -> URL {
         let asset = choice.asset, resources = PHAssetResource.assetResources(for: choice.asset)
-        guard asset.mediaSubtypes.isEmpty, asset.burstIdentifier == nil,
-              resources.count == 1, let resource = resources.first,
-              resource.type == .photo || resource.type == .video else { throw MediaFailure.unsupported("Live, edited, burst, RAW, slow-motion or multiple Photos resources") }
+        var facts = StructureDiagnostic(resources: resources.map { resourceRole($0.type) }, assetSubtypeBits: UInt64(asset.mediaSubtypes.rawValue))
+        func reject(_ code: String, _ reason: String) throws -> Never { throw CompatibilityIssue(code: code, reason: reason, facts: facts) }
+        if asset.burstIdentifier != nil { try reject("P_BURST", "Ảnh chụp liên tiếp chưa được hỗ trợ.") }
+        if asset.mediaSubtypes.contains(.photoLive) { try reject("P_LIVE", "Live Photo có ảnh/video ghép cặp; chưa hỗ trợ.") }
+        if asset.mediaSubtypes.contains(.videoHighFrameRate) { try reject("P_SLOW_MOTION", "Video quay chậm/tốc độ cao cần xử lý timeline riêng.") }
+        if asset.mediaSubtypes.contains(.videoCinematic) { try reject("P_CINEMATIC", "Video Điện ảnh có dữ liệu chỉnh tiêu cự chưa được hỗ trợ.") }
+        let benign: PHAssetMediaSubtype = [.photoPanorama, .photoHDR, .photoScreenshot, .videoStreamed, .videoTimelapse]
+        guard asset.mediaSubtypes.rawValue & ~benign.rawValue == 0 else { try reject("P_SUBTYPE_UNKNOWN", "Mục có đặc tính chưa phân loại an toàn; xem mã subtype trong chi tiết kỹ thuật.") }
+        guard asset.mediaType == .image || asset.mediaType == .video else { try reject("P_MEDIA_TYPE", "Mục không phải ảnh hoặc video.") }
+        let descriptors = resources.map { PhotoResourceFact(role: resourceRole($0.type), isRaw: UTType($0.uniformTypeIdentifier)?.conforms(to: .rawImage) == true) }
+        let index = try PhotoResourcePolicy.select(descriptors, video: asset.mediaType == .video, facts: facts)
+        let resource = resources[index]
+        facts.selectedResource = descriptors[index].role
+        facts.notes = resources.count > 1 ? ["primary_selected_supplemental_not_exported"] : []
+        StructureLog.shared.record("P_SELECTED", facts)
         let output = dir.appendingPathComponent("source")
         let options = PHAssetResourceRequestOptions(); options.isNetworkAccessAllowed = false
         guard FileManager.default.createFile(atPath: output.path, contents: nil) else { throw MediaFailure.disk }
@@ -65,18 +98,20 @@ enum PhotosAdapter {
             try storage.state(dir, "unverified")
             return "EXPORTED_UNVERIFIED: Photos reported saved; new asset is not readable with current permission."
         }
+        let properties = PhotosPropertyPolicy.verify(source: original.map { PhotosPropertySnapshot($0.asset) }, target: PhotosPropertySnapshot(asset))
+        let propertyDetail = properties.messageVI
         do {
             let verification = dir.appendingPathComponent("photo-verification", isDirectory: true)
             try FileManager.default.createDirectory(at: verification, withIntermediateDirectories: false)
             let copy = try await Task.detached { try stage(PhotoChoice(asset: asset), dir: verification, stop: StopFlag()) }.value
             let expected = try JobStorage.hash(result.output, stop: StopFlag())
             let actual = try JobStorage.hash(copy, stop: StopFlag())
-            let propsMatch = original.map { abs((asset.creationDate ?? .distantPast).timeIntervalSince($0.asset.creationDate ?? .distantPast)) < 0.001 && asset.location == $0.asset.location && asset.isFavorite == $0.asset.isFavorite } ?? true
+            let propsMatch = properties.essentialsMatch
             try storage.state(dir, expected == actual && propsMatch ? "verified" : "unverified")
-            return expected == actual && propsMatch ? "EXPORTED_VERIFIED: new Photos resource hash and available library properties match." : "EXPORTED_UNVERIFIED: saved, but Photos resource or library properties differ."
+            return expected == actual && propsMatch ? "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại tệp và so khớp SHA-256." : "EXPORTED_UNVERIFIED: \(propertyDetail) Tệp hoặc thuộc tính chưa khớp đầy đủ."
         } catch {
             try storage.state(dir, "unverified")
-            return "EXPORTED_UNVERIFIED: saved; local resource readback unavailable. Do not retry without checking Photos."
+            return "EXPORTED_UNVERIFIED: \(propertyDetail) Đã lưu, nhưng chưa đọc lại được tài nguyên cục bộ. Kiểm tra Ảnh trước khi lưu lại."
         }
     }
 }

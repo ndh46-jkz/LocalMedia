@@ -79,7 +79,8 @@ final class LocalMediaUIP11Tests: XCTestCase {
         XCTAssertEqual(summary.warningCount, 2)
         XCTAssertEqual(summary.missingCount, 1)
         XCTAssertEqual(summary.totalCount, 4)
-        XCTAssertTrue(summary.headlineVI.contains("1/4"))
+        XCTAssertFalse(summary.headlineVI.contains("1/4"))
+        XCTAssertTrue(summary.headlineVI.contains("không phải thước đo"))
 
         let empty = MetadataSummary.summarize([])
         XCTAssertEqual(empty.totalCount, 0)

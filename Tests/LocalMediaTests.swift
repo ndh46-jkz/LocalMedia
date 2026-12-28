@@ -1,4 +1,5 @@
 import XCTest
+import VideoToolbox
 import ImageIO
 import UniformTypeIdentifiers
 import CoreGraphics
@@ -251,13 +252,30 @@ final class LocalMediaTests: XCTestCase {
         XCTAssertEqual(reader.status, .completed)
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
-    private func makeVideo(_ source: URL, points: [Int], rotated: Bool) async throws {
-        let writer = try AVAssetWriter(outputURL: source, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 480,
+    private func makeVideo(_ source: URL, points: [Int], rotated: Bool, codec: AVVideoCodecType = .h264, container: AVFileType = .mov, metadataID: String? = nil) async throws {
+        let writer = try AVAssetWriter(outputURL: source, fileType: container)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: codec, AVVideoWidthKey: 640, AVVideoHeightKey: 480,
+            AVVideoCompressionPropertiesKey: [AVVideoProfileLevelKey: codec == .hevc ? (kVTProfileLevel_HEVC_Main_AutoLevel as String) : AVVideoProfileLevelH264HighAutoLevel],
             AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]])
         if rotated { input.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 480, ty: 0) }
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB, kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 480])
-        writer.add(input); XCTAssertTrue(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+        writer.add(input)
+        var metadataInput: AVAssetWriterInput?, metadataAdaptor: AVAssetWriterInputMetadataAdaptor?
+        if let metadataID {
+            var description: CMFormatDescription?
+            let spec: [[String: Any]] = [[kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: metadataID, kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: kCMMetadataBaseDataType_UTF8 as String]]
+            XCTAssertEqual(CMMetadataFormatDescriptionCreateWithMetadataSpecifications(allocator: kCFAllocatorDefault, metadataType: kCMMetadataFormatType_Boxed, metadataSpecifications: spec as CFArray, formatDescriptionOut: &description), noErr)
+            let mi = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: description)
+            XCTAssertTrue(writer.canAdd(mi)); writer.add(mi)
+            metadataInput = mi; metadataAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: mi)
+        }
+        XCTAssertTrue(writer.startWriting()); writer.startSession(atSourceTime: .zero)
+        if let metadataID, let metadataAdaptor {
+            let item = AVMutableMetadataItem(); item.identifier = AVMetadataIdentifier(rawValue: metadataID)
+            item.dataType = kCMMetadataBaseDataType_UTF8 as String; item.value = "synthetic-fixture" as NSString
+            XCTAssertTrue(metadataAdaptor.append(AVTimedMetadataGroup(items: [item], timeRange: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 10)))))
+            metadataInput?.markAsFinished()
+        }
         let deadline = Date().addingTimeInterval(30)
         for (index, pts) in points.enumerated() {
             while !input.isReadyForMoreMediaData {
@@ -278,6 +296,57 @@ final class LocalMediaTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(writer.status, .completed)
+    }
+    /// Synthetic camera/screen-style containers, not iPhone Camera acceptance evidence.
+    func testH264HEVCMOVAndScreenStyleMP4WithKnownTimedMetadata() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (codec, container, metadata) in [(AVVideoCodecType.h264, AVFileType.mov, true), (.hevc, .mov, false), (.h264, .mp4, false)] {
+            let dir = try storage.make(), source = dir.appendingPathComponent("fixture.\(container == .mov ? "mov" : "mp4")")
+            try await makeVideo(source, points: Array(0..<12), rotated: codec == .hevc, codec: codec, container: container,
+                                metadataID: metadata ? "mdta/com.apple.quicktime.camera.identifier" : nil)
+            let hash = try JobStorage.hash(source, stop: StopFlag())
+            let info = try VideoEngine.inspect(source)
+            XCTAssertEqual(info.auxiliary.count, metadata ? 1 : 0)
+            let output = try VideoEngine.run(source: source, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .auto), stop: StopFlag())
+            XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), hash)
+            XCTAssertEqual(output.output.pathExtension, container == .mov ? "mov" : "mp4")
+            XCTAssertEqual(output.technicalNotes.count, metadata ? 1 : 0)
+            XCTAssertFalse(output.evidence.isEmpty)
+            try storage.clean(dir)
+        }
+    }
+    func testActualUnknownMetadataTrackRejectedWithPreciseCode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try storage.make(), source = dir.appendingPathComponent("fixture.mov")
+        try await makeVideo(source, points: Array(0..<6), rotated: false, metadataID: "mdta/custom.unknown")
+        XCTAssertThrowsError(try VideoEngine.inspect(source)) { XCTAssertEqual(($0 as? CompatibilityIssue)?.code, "V_AUX_UNKNOWN") }
+    }
+    func testJPEGToJPEGHEICAndAutomaticPreserveEssentialsAndSource() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceDir = try storage.make(), source = sourceDir.appendingPathComponent("fixture.jpg")
+        let ctx = CGContext(data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.4, green: 0.5, blue: 0.7, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
+        let destination = CGImageDestinationCreateWithURL(source as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, ctx.makeImage()!, [kCGImagePropertyOrientation: 6, kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:12:28 10:00:00", "OffsetTimeOriginal": "+07:00"], kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 10.5, kCGImagePropertyGPSLatitudeRef: "S", kCGImagePropertyGPSLongitude: 106.75, kCGImagePropertyGPSLongitudeRef: "E"]] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let before = try JobStorage.hash(source, stop: StopFlag())
+        for format in ImageOutputFormat.allCases {
+            let dir = try storage.make()
+            let result = try ImageEngine.run(source: source, dir: dir, preset: .compact, stop: StopFlag(), format: format)
+            XCTAssertEqual(result.output.pathExtension, format == .jpeg || format == .original ? "jpg" : "heic")
+            for key in ["DateTimeOriginal", "OffsetTimeOriginal", "LatitudeRef"] {
+                XCTAssertTrue(result.fields.contains { $0.key.contains(key) && $0.state == .preserved }, "Lost \(key) during \(format)")
+            }
+            XCTAssertTrue(PracticalMetadataPolicy.summary(.orientation, fields: result.comparisonFields).verified)
+            XCTAssertEqual(try JobStorage.hash(source, stop: StopFlag()), before)
+            try storage.clean(dir)
+        }
     }
     func testSilentVideoEncodeAndFullDecode() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

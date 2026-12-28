@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import VideoToolbox
 import CoreVideo
 import AudioToolbox
 
@@ -9,6 +10,9 @@ struct VideoInfo {
     let colors: [String: Any]
     let fileType: AVFileType
     let metadata: [AVMetadataItem]
+    var auxiliary: [AuxiliaryTrack] = []
+    var diagnostic = StructureDiagnostic()
+    var pixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 }
 final class Pump: @unchecked Sendable {
     let input: AVAssetWriterInput, output: AVAssetReaderTrackOutput
@@ -48,8 +52,16 @@ final class Pump: @unchecked Sendable {
     }
 }
 enum VideoEngine {
+    static func fourCC(_ value: FourCharCode) -> String {
+        String(bytes: [24,16,8,0].map { shift in let byte = UInt8((value >> shift) & 255); return (32...126).contains(byte) ? byte : 63 }, encoding: .ascii) ?? "????"
+    }
+    static func trackRole(_ type: AVMediaType) -> String {
+        switch type { case .video: "video"; case .audio: "audio"; case .metadata: "metadata"; case .timecode: "timecode"; case .text: "text"; case .subtitle: "subtitle"; case .closedCaption: "closedCaption"; default: "unknown" }
+    }
     static func inspect(_ url: URL) throws -> VideoInfo {
-        try ContainerGate.verify(url)
+        do { try ContainerGate.verify(url) }
+        catch let error as MediaFailure { throw CompatibilityIssue(code: "V_CONTAINER", reason: error.localizedDescription, facts: StructureDiagnostic()) }
+        catch { throw CompatibilityIssue(code: "V_CONTAINER_READ", reason: "Không đọc được cấu trúc container cục bộ.", facts: StructureDiagnostic()) }
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         let header = try handle.read(upToCount: 4096) ?? Data()
         guard header.count >= 12, String(data: header[4..<8], encoding: .ascii) == "ftyp" else { throw MediaFailure.unsupported("Not a self-contained MOV/MP4 container") }
@@ -57,66 +69,102 @@ enum VideoEngine {
         guard ["qt  ", "isom", "iso2", "mp41", "mp42", "M4V ", "avc1"].contains(brand) else { throw MediaFailure.unsupported("Unknown container brand") }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let tracks = asset.tracks
+        var diagnostic = StructureDiagnostic(tracks: tracks.map { track in
+            TrackDiagnostic(role: trackRole(track.mediaType), codecs: track.formatDescriptions.map { fourCC(CMFormatDescriptionGetMediaSubType($0 as! CMFormatDescription)) }, segments: track.segments.count, formatCount: track.formatDescriptions.count)
+        }, protectedContent: asset.hasProtectedContent)
+        func reject(_ code: String, _ reason: String) throws -> Never { throw CompatibilityIssue(code: code, reason: reason, facts: diagnostic) }
+        if asset.hasProtectedContent { try reject("V_ENCRYPTED", "Video được mã hóa/bảo vệ nên không thể nén.") }
         let videos = tracks.filter { $0.mediaType == .video }, audios = tracks.filter { $0.mediaType == .audio }
-        guard !asset.hasProtectedContent, videos.count == 1, audios.count <= 1, tracks.count == videos.count + audios.count else { throw MediaFailure.unsupported("Encrypted, missing, multiple or auxiliary tracks") }
+        guard !videos.isEmpty else { try reject("V_NO_VIDEO", "Không có track hình để nén.") }
+        guard videos.count == 1 else { try reject("V_MULTIPLE_VIDEO", "Có \(videos.count) track hình; chưa hỗ trợ ghép/chọn góc nhìn an toàn.") }
+        guard audios.count <= 1 else { try reject("V_MULTIPLE_AUDIO", "Có \(audios.count) track tiếng; không tự bỏ hoặc trộn luồng âm thanh.") }
+        var auxiliary = [AuxiliaryTrack]()
+        for (index, track) in tracks.enumerated() where track.mediaType != .video && track.mediaType != .audio {
+            let identifiers = track.formatDescriptions.flatMap { value -> [String] in
+                let format = value as! CMFormatDescription
+                guard track.mediaType == .metadata else { return [] }
+                return (CMMetadataFormatDescriptionGetIdentifiers(format) as? [String]) ?? []
+            }
+            auxiliary.append(try TrackPolicy.auxiliary(index: index, type: track.mediaType.rawValue,
+                codecs: diagnostic.tracks[index].codecs, identifiers: identifiers, facts: diagnostic))
+        }
+        diagnostic.notes = auxiliary.map { "omit_identified_" + $0.role.rawValue }
         let v = videos[0], a = audios.first
-        guard let rawFormat = v.formatDescriptions.first else { throw MediaFailure.unsupported("Missing video format") }
+        guard v.formatDescriptions.count == 1, let rawFormat = v.formatDescriptions.first else { try reject("V_VIDEO_FORMAT", "Thiếu format hình hoặc có thay đổi format trong track.") }
         let format = rawFormat as! CMFormatDescription
         let codec = CMFormatDescriptionGetMediaSubType(format)
-        guard codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC else { throw MediaFailure.unsupported("Video codec must be H.264 or HEVC") }
+        guard codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC else { try reject("V_CODEC", "Codec hình phải là H.264 hoặc HEVC SDR hỗ trợ.") }
         let extensions = (CMFormatDescriptionGetExtensions(format) as NSDictionary?) ?? NSDictionary()
         let atoms = extensions["SampleDescriptionExtensionAtoms"] as? [String: Data] ?? [:]
         if codec == kCMVideoCodecType_HEVC {
-            guard let config = atoms["hvcC"], config.count > 18, config[1] & 31 == 1, config[17] & 7 == 0, config[18] & 7 == 0 else { throw MediaFailure.unsupported("HEVC must be Main 8-bit, not HDR/Main10/spatial") }
+            guard let config = atoms["hvcC"], config.count >= 23, config[0] == 1 else { try reject("V_HEVC_CONFIG", "Thiếu hoặc hỏng cấu hình hvcC của HEVC.") }
+            let profile = Int(config[1] & 31), lumaBits = Int(config[17] & 7) + 8, chromaBits = Int(config[18] & 7) + 8
+            diagnostic.notes += ["hevc.profile.\(profile)", "hevc.luma_bits.\(lumaBits)", "hevc.chroma_bits.\(chromaBits)"]
+            guard lumaBits == 8, chromaBits == 8 else { try reject("V_HEVC_BIT_DEPTH", "HEVC có luma/chroma \(lumaBits)/\(chromaBits)-bit; chỉ hỗ trợ SDR 8-bit, không tự tone-map.") }
+            guard [1, 2].contains(profile), config[16] & 3 == 1 else { try reject("V_HEVC_PROFILE", "Profile HEVC \(profile) hoặc chroma chưa hỗ trợ (yêu cầu stream 8-bit 4:2:0).") }
         } else {
-            guard let config = atoms["avcC"], config.count > 3, [66, 77, 100].contains(Int(config[1])) else { throw MediaFailure.unsupported("Unverified H.264 profile") }
+            guard let config = atoms["avcC"], config.count > 3, [66, 77, 100].contains(Int(config[1])) else { try reject("V_H264_PROFILE", "Profile H.264 chưa xác minh hoặc thiếu avcC.") }
         }
-        guard (extensions["FullRangeVideo"] as? Bool ?? false) == false else { throw MediaFailure.unsupported("Full-range video is not validated by this pipeline") }
+        let pixelFormat = (extensions["FullRangeVideo"] as? Bool ?? false) ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        diagnostic.notes.append(pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ? "range.full" : "range.video")
         let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String
         let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String
         let matrix = extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String
-        guard primaries == kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String,
-              transfer == kCMFormatDescriptionTransferFunction_ITU_R_709_2 as String,
-              matrix == kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2 as String else { throw MediaFailure.unsupported("Only explicitly tagged SDR Rec.709 video is verified; HDR/unknown color skipped") }
+        guard let primaries, let transfer, let matrix else {
+            let missing = [("primaries", primaries), ("transfer", transfer), ("matrix", matrix)].filter { $0.1 == nil }.map { $0.0 }.joined(separator: ", ")
+            try reject("V_COLOR_MISSING", "Thiếu nhãn màu (\(missing)); không tự gán SDR/Rec.709.")
+        }
+        guard [kCMFormatDescriptionColorPrimaries_ITU_R_709_2 as String, kCMFormatDescriptionColorPrimaries_P3_D65 as String].contains(primaries),
+              [kCMFormatDescriptionTransferFunction_ITU_R_709_2 as String, kCMFormatDescriptionTransferFunction_sRGB as String].contains(transfer),
+              matrix == kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2 as String else { try reject("V_COLOR_UNSUPPORTED", "Hệ màu/HDR chưa được hỗ trợ; không tự tone-map.") }
         if let aperture = extensions[kCMFormatDescriptionExtension_CleanAperture] as? [String: Any] {
             let dimensions = CMVideoFormatDescriptionGetDimensions(format)
             guard (aperture["Width"] as? NSNumber)?.int32Value == dimensions.width,
                   (aperture["Height"] as? NSNumber)?.int32Value == dimensions.height,
                   (aperture["HorizontalOffset"] as? NSNumber)?.doubleValue == 0,
-                  (aperture["VerticalOffset"] as? NSNumber)?.doubleValue == 0 else { throw MediaFailure.unsupported("Non-default aperture") }
+                  (aperture["VerticalOffset"] as? NSNumber)?.doubleValue == 0 else { try reject("V_APERTURE", "Clean aperture khác kích thước khung hình; chưa hỗ trợ crop ngầm.") }
         }
         if let aspect = extensions[kCMFormatDescriptionExtension_PixelAspectRatio] as? [String: Any] {
             guard let h = aspect["HorizontalSpacing"] as? NSNumber, let v = aspect["VerticalSpacing"] as? NSNumber,
-                  h == v else { throw MediaFailure.unsupported("Non-square pixels") }
+                  h == v else { try reject("V_PIXEL_ASPECT", "Tỉ lệ pixel không vuông chưa được hỗ trợ.") }
         }
         let size = v.naturalSize, t = v.preferredTransform
         let normal = abs(t.a * t.d - t.b * t.c)
         guard abs(normal - 1) < 0.001,
               [t.a, t.b, t.c, t.d].allSatisfy({ abs($0.rounded() - $0) < 0.001 }),
-              Int(size.width) % 2 == 0, Int(size.height) % 2 == 0 else { throw MediaFailure.unsupported("Unsupported geometry or transform") }
-        for track in tracks {
+              Int(size.width) % 2 == 0, Int(size.height) % 2 == 0 else { try reject("V_GEOMETRY", "Kích thước hoặc phép biến đổi hiển thị chưa hỗ trợ.") }
+        for track in [v, a].compactMap({ $0 }) {
             let media = track.segments.filter { !$0.isEmpty }
             guard media.count == 1, let segment = media.first,
                   abs(segment.timeMapping.source.duration.seconds - segment.timeMapping.target.duration.seconds) < 0.0001,
-                  track.segments.filter({ $0.isEmpty }).allSatisfy({ CMTimeRangeGetEnd($0.timeMapping.target) <= segment.timeMapping.target.start }) else { throw MediaFailure.unsupported("Complex edit timeline") }
+                  track.segments.filter({ $0.isEmpty }).allSatisfy({ CMTimeRangeGetEnd($0.timeMapping.target) <= segment.timeMapping.target.start }) else { try reject("V_EDIT_TIMELINE", "Track hình/tiếng có edit, thay đổi tốc độ hoặc khoảng trống chưa hỗ trợ.") }
         }
         if let a {
-            guard let raw = a.formatDescriptions.first else { throw MediaFailure.unsupported("Missing audio format") }
+            guard let raw = a.formatDescriptions.first else { try reject("V_AUDIO_FORMAT", "Thiếu mô tả format âm thanh.") }
             let af = raw as! CMAudioFormatDescription
             guard let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(af)?.pointee,
-                  asbd.mFormatID == kAudioFormatMPEG4AAC, (1...2).contains(asbd.mChannelsPerFrame) else { throw MediaFailure.unsupported("Only mono/stereo AAC passthrough is supported") }
+                  [kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2].contains(asbd.mFormatID), (1...2).contains(asbd.mChannelsPerFrame) else { try reject("V_AUDIO_CODEC", "Âm thanh chưa phải AAC mono/stereo có thể giữ nguyên.") }
         }
+        let essenceEnd = [v, a].compactMap { $0 }.map { CMTimeRangeGetEnd($0.timeRange).seconds }.max() ?? 0
+        guard auxiliary.allSatisfy({ CMTimeRangeGetEnd(tracks[$0.index].timeRange).seconds <= essenceEnd + 1.0 / max(Double(v.nominalFrameRate), 1) }) else { try reject("V_AUX_DURATION", "Track phụ kéo dài thời gian phát vượt hình/tiếng; không tự cắt bỏ.") }
         let f = VideoFacts(width: Int(size.width), height: Int(size.height), fps: Double(v.nominalFrameRate), duration: asset.duration.seconds, bitrate: Double(v.estimatedDataRate), audioRate: Double(a?.estimatedDataRate ?? 0))
         _ = try Planner.video(f, preset: .balanced, hint: .auto)
+        StructureLog.shared.record("V_ACCEPTED", diagnostic)
         return VideoInfo(asset: asset, video: v, audio: a, facts: f,
-            colors: [AVVideoColorPrimariesKey: primaries!, AVVideoTransferFunctionKey: transfer!, AVVideoYCbCrMatrixKey: matrix!],
-            fileType: brand == "qt  " ? .mov : .mp4, metadata: asset.metadata)
+            colors: [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix],
+            fileType: brand == "qt  " ? .mov : .mp4, metadata: asset.metadata, auxiliary: auxiliary, diagnostic: diagnostic, pixelFormat: pixelFormat)
     }
     static func metadata(_ items: [AVMetadataItem]) -> [String: MetadataValue] {
         var result = [String: MetadataValue]()
-        for (i, item) in items.enumerated() {
-            let key = "\(item.identifier?.rawValue ?? String(describing: item.key)).\(item.extendedLanguageTag ?? "und").\(i)"
+        for item in items {
+            let base = "\(item.identifier?.rawValue ?? String(describing: item.key)).\(item.extendedLanguageTag ?? "und")"
+            var key = base, occurrence = 1
+            while result[key] != nil { key = "\(base).duplicate\(occurrence)"; occurrence += 1 }
             result[key] = item.value.map { MetadataValue.capture($0) } ?? .unreadable
+            if key.lowercased().contains("quicktime.creationdate"), let string = item.value as? String,
+               let range = string.range(of: "(Z|[+-][0-9]{2}:?[0-9]{2})$", options: .regularExpression) {
+                result[key + ".offsettime"] = .text(String(string[range]))
+            }
         }
         return result
     }
@@ -127,12 +175,12 @@ enum VideoEngine {
         let partial = dir.appendingPathComponent("output.partial.\(info.fileType == .mov ? "mov" : "mp4")")
         let reader = try AVAssetReader(asset: info.asset), writer = try AVAssetWriter(outputURL: partial, fileType: info.fileType)
         writer.metadata = info.metadata
-        let videoOutput = AVAssetReaderTrackOutput(track: info.video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+        let videoOutput = AVAssetReaderTrackOutput(track: info.video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: info.pixelFormat])
         videoOutput.alwaysCopiesSampleData = false
         let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: info.facts.width, AVVideoHeightKey: info.facts.height,
             AVVideoColorPropertiesKey: info.colors,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: true]]
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: plan.bitrate, AVVideoAllowFrameReorderingKey: true, AVVideoProfileLevelKey: (kVTProfileLevel_HEVC_Main_AutoLevel as String)]]
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw MediaFailure.unsupported("HEVC encoder/settings unavailable") }
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         videoInput.transform = info.video.preferredTransform; videoInput.metadata = info.video.metadata
@@ -177,6 +225,9 @@ enum VideoEngine {
             throw error
         }
         let outputInfo = try inspect(partial)
+        guard NSDictionary(dictionary: outputInfo.colors).isEqual(NSDictionary(dictionary: info.colors)), outputInfo.pixelFormat == info.pixelFormat else {
+            throw CompatibilityIssue(code: "V_OUTPUT_COLOR", reason: "Đầu ra đổi nhãn màu hoặc range; validator chặn xuất.", facts: outputInfo.diagnostic)
+        }
         guard outputInfo.facts.width == info.facts.width, outputInfo.facts.height == info.facts.height,
               outputInfo.video.preferredTransform == info.video.preferredTransform,
               (outputInfo.audio != nil) == (info.audio != nil) else { throw MediaFailure.invalid("Output geometry/orientation/track mismatch") }
@@ -191,12 +242,17 @@ enum VideoEngine {
                   original.count == output.count, original.timestampDigest == output.timestampDigest else { throw MediaFailure.invalid("Full decode timeline or sample-count validation failed") }
         }
         var fields = MetadataDiff.compare(metadata(info.metadata), metadata(outputInfo.metadata))
+        if info.auxiliary.contains(where: \.hasLocation) { fields.append(MetadataField(key: "timed.location", source: "Vị trí theo thời gian", target: "Track phụ không chép sang bản nén", state: .unsupported)) }
         fields += MetadataDiff.compare(metadata(info.video.metadata), metadata(outputInfo.video.metadata)).map { MetadataField(key: "video.\($0.key)", source: $0.source, target: $0.target, state: $0.state) }
         if let a = info.audio, let b = outputInfo.audio { fields += MetadataDiff.compare(metadata(a.metadata), metadata(b.metadata)).map { MetadataField(key: "audio.\($0.key)", source: $0.source, target: $0.target, state: $0.state) } }
         let ready = dir.appendingPathComponent("ready.\(partial.pathExtension)")
         try FileManager.default.moveItem(at: partial, to: ready)
         return MediaResult(source: source, output: ready, sourceBytes: sourceBytes, outputBytes: try JobStorage.size(ready), fields: fields,
-            warning: "Container/track metadata readback is limited to AVFoundation-visible fields. Unknown atoms, internal gaps and A/V marker equivalence need further fixture/device validation. Decode is not a visual-quality guarantee.", isVideo: true, stats: TechnicalStats(width: info.facts.width, height: info.facts.height, duration: info.facts.duration, requestedBitrate: plan.bitrate))
+            warning: "Container/track metadata readback is limited to AVFoundation-visible fields. Unknown atoms, internal gaps and A/V marker equivalence need further fixture/device validation. Decode is not a visual-quality guarantee.", isVideo: true, stats: TechnicalStats(width: info.facts.width, height: info.facts.height, duration: info.facts.duration, requestedBitrate: plan.bitrate), evidence: [
+                MetadataField(key: "essential.orientation", source: "Hướng hiển thị gốc", target: "Đã đối chiếu transform/kích thước", state: .preserved),
+                MetadataField(key: "essential.color", source: "Nhãn màu và range gốc", target: "Đã đọc lại và so khớp", state: .preserved),
+                MetadataField(key: "essential.audiovisual", source: "Hình/tiếng và timeline gốc", target: "Đã full decode, đối chiếu sample và PTS", state: .preserved)
+            ], technicalNotes: info.auxiliary.map { "Track \($0.role.rawValue) đã nhận diện, không chép; không dùng để tạo hình/tiếng hoặc timeline." })
     }
     struct Timeline {
         var first = Double.infinity, end = -Double.infinity, packet = 0.0

@@ -3,6 +3,11 @@ import ImageIO
 import UniformTypeIdentifiers
 import CoreGraphics
 
+enum ImageOutputFormat: String, CaseIterable, Identifiable, Sendable {
+    case automatic, original, heic, jpeg
+    var id: String { rawValue }
+    var titleVI: String { switch self { case .automatic: "Tự động"; case .original: "Giữ định dạng gốc"; case .heic: "HEIC"; case .jpeg: "JPEG" } }
+}
 struct ImageInfo {
     let type: CFString
     let properties: [String: Any]
@@ -15,9 +20,27 @@ struct MediaResult: Sendable {
     let warning: String
     let isVideo: Bool
     var stats: TechnicalStats? = nil
+    var evidence: [MetadataField] = []
+    var technicalNotes: [String] = []
+    var inputFormat: String? = nil
+    var comparisonFields: [MetadataField] { fields + evidence }
+    var requiresWarningAcknowledgment: Bool { PracticalMetadataPolicy.needsAcknowledgment(fields: comparisonFields, hasSavings: hasSavings) }
     var hasSavings: Bool { Planner.hasSavings(source: sourceBytes, output: outputBytes) }
 }
 enum ImageEngine {
+    static func outputType(_ info: ImageInfo, format: ImageOutputFormat) throws -> CFString {
+        let supported = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
+        let target: String
+        switch format {
+        case .automatic: target = supported.contains(UTType.heic.identifier) ? UTType.heic.identifier : info.type as String
+        case .original: target = info.type as String
+        case .heic: target = UTType.heic.identifier
+        case .jpeg: target = UTType.jpeg.identifier
+        }
+        guard supported.contains(target) else { throw MediaFailure.unsupported("Native image encoder unavailable for selected format") }
+        return target as CFString
+    }
+    static func formatName(_ type: CFString) -> String { type as String == UTType.heic.identifier ? "HEIC" : "JPEG" }
     static func inspect(_ url: URL) throws -> ImageInfo {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(src), [UTType.jpeg.identifier, UTType.heic.identifier].contains(type as String),
@@ -68,16 +91,17 @@ enum ImageEngine {
         for key in flat.keys where key.contains("PixelXDimension") || key.contains("PixelYDimension") || key.contains("Thumbnail") { flat.removeValue(forKey: key) }
         return flat
     }
-    static func run(source: URL, dir: URL, preset: Preset, stop: StopFlag) throws -> MediaResult {
+    static func run(source: URL, dir: URL, preset: Preset, stop: StopFlag, format: ImageOutputFormat = .original) throws -> MediaResult {
         let info = try inspect(source)
         try stop.check()
         let bytes = try JobStorage.size(source)
         try JobStorage.budget(at: dir, bytes: try Planner.diskRequired(stage: 0, output: max(bytes, 32 * 1024 * 1024), destinationCopy: true))
         guard let src = CGImageSourceCreateWithURL(source as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { throw MediaFailure.invalid("Image decode failed") }
-        let ext = info.type as String == UTType.jpeg.identifier ? "jpg" : "heic"
+        let targetType = try outputType(info, format: format)
+        let ext = targetType as String == UTType.jpeg.identifier ? "jpg" : "heic"
         let partial = dir.appendingPathComponent("output.partial.\(ext)")
-        guard let dst = CGImageDestinationCreateWithURL(partial as CFURL, info.type, 1, nil) else { throw MediaFailure.unsupported("Native image encoder unavailable") }
+        guard let dst = CGImageDestinationCreateWithURL(partial as CFURL, targetType, 1, nil) else { throw MediaFailure.unsupported("Native image encoder unavailable") }
         var properties: [String: Any] = [kCGImageDestinationLossyCompressionQuality as String: preset.quality,
             kCGImagePropertyOrientation as String: info.properties[kCGImagePropertyOrientation as String] ?? 1]
         for (group, keys) in allowed {
@@ -87,7 +111,7 @@ enum ImageEngine {
         guard CGImageDestinationFinalize(dst) else { throw MediaFailure.invalid("Image finalization failed") }
         try stop.check()
         let out = try inspect(partial)
-        guard info.width == out.width, info.height == out.height,
+        guard targetType as String == out.type as String, info.width == out.width, info.height == out.height,
               (info.properties["Orientation"] as? Int ?? 1) == (out.properties["Orientation"] as? Int ?? 1),
               let read = CGImageSourceCreateWithURL(partial as CFURL, nil),
               let decoded = CGImageSourceCreateImageAtIndex(read, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
@@ -98,10 +122,15 @@ enum ImageEngine {
         }
         context.draw(decoded, in: CGRect(x: 0, y: 0, width: out.width, height: out.height))
         try stop.check()
-        let fields = MetadataDiff.compare(snapshot(info.properties), snapshot(out.properties))
+        let fields = MetadataDiff.compare(snapshot(info.properties), snapshot(out.properties)).map { field in
+            field.key == "ProfileName" && field.state == .unsupported ? MetadataField(key: field.key, source: field.source, target: field.target, state: .transformed) : field
+        }
         let ready = dir.appendingPathComponent("ready.\(ext)")
         try FileManager.default.moveItem(at: partial, to: ready)
         return MediaResult(source: source, output: ready, sourceBytes: bytes, outputBytes: try JobStorage.size(ready), fields: fields,
-            warning: "Only recognized embedded fields are compared. Arbitrary XMP, MakerNotes and unknown auxiliary metadata are unverified; review before saving.", isVideo: false, stats: TechnicalStats(width: info.width, height: info.height, duration: 0, requestedBitrate: nil))
+            warning: "Only recognized embedded fields are compared. Arbitrary XMP, MakerNotes and unknown auxiliary metadata are unverified; review before saving.", isVideo: false, stats: TechnicalStats(width: info.width, height: info.height, duration: 0, requestedBitrate: nil), evidence: [
+                MetadataField(key: "essential.orientation", source: "Hướng xoay gốc", target: "Đã đối chiếu kích thước và orientation", state: .preserved),
+                MetadataField(key: "essential.color", source: "Profile màu gốc", target: "Đã giải mã và đối chiếu profile", state: .preserved)
+            ], inputFormat: formatName(info.type))
     }
 }

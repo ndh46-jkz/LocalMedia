@@ -57,6 +57,15 @@ private final class PhotoLibraryChangeBridge: NSObject, PHPhotoLibraryChangeObse
     }
 }
 
+struct ThumbnailTickets {
+    private(set) var generation = 0
+    private(set) var active: Set<UUID> = []
+    mutating func begin() -> UUID { let id = UUID(); active.insert(id); return id }
+    func accepts(_ id: UUID, generation: Int) -> Bool { self.generation == generation && active.contains(id) }
+    mutating func finish(_ id: UUID) { active.remove(id) }
+    mutating func cancelAll() { generation += 1; active.removeAll() }
+}
+
 @MainActor final class PhotoLibraryModel: ObservableObject {
     @Published var authorization: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @Published var filter: LibraryFilter = .all
@@ -72,9 +81,10 @@ private final class PhotoLibraryChangeBridge: NSObject, PHPhotoLibraryChangeObse
     private var fetchResult: PHFetchResult<PHAsset>?
     private var loadedCount = 0
     private let pageSize = 120
-    private var activeRequests: [String: PHImageRequestID] = [:]
-    private var requestTokens: [String: UUID] = [:]
-    private var requestGeneration: Int = 0
+    private var activeRequests: [UUID: PHImageRequestID] = [:]
+    private var requestAssets: [UUID: String] = [:]
+    private var tickets = ThumbnailTickets()
+    private let thumbnailCache = NSCache<NSString, UIImage>()
     private var changeObserver: PhotoLibraryChangeBridge?
 
 
@@ -140,6 +150,7 @@ private final class PhotoLibraryChangeBridge: NSObject, PHPhotoLibraryChangeObse
     }
 
     func handleLibraryUpdated() {
+        thumbnailCache.removeAllObjects()
         if filter == .albums {
             loadAlbums()
             if let currentAlbum = selectedAlbum {
@@ -234,9 +245,10 @@ private final class PhotoLibraryChangeBridge: NSObject, PHPhotoLibraryChangeObse
 
         fetchResult = result
         totalCount = result.count
+        let desired = min(totalCount, max(pageSize, loadedCount))
         loadedCount = 0
         visibleItems = []
-        loadNextPage()
+        while loadedCount < desired { loadNextPage() }
         isLoading = false
     }
 
@@ -287,52 +299,63 @@ private final class PhotoLibraryChangeBridge: NSObject, PHPhotoLibraryChangeObse
         albums = found
     }
 
-    func requestThumbnail(
+    /// Each visible consumer owns a ticket; opening a preview cannot cancel its grid cell.
+    @discardableResult func requestThumbnail(
         for choice: PhotoChoice,
         targetSize: CGSize,
         deliveryMode: PHImageRequestOptionsDeliveryMode = .opportunistic,
         onImage: @escaping @MainActor (UIImage?, Bool) -> Void
-    ) {
-        cancelThumbnail(for: choice.id)
+    ) -> UUID {
+        let id = tickets.begin(), generation = tickets.generation
         let options = PhotoThumbnailConfig.localOptions(deliveryMode: deliveryMode)
-        let key = choice.id
-        let expectedGeneration = requestGeneration
-        let token = UUID()
-        requestTokens[key] = token
-        let requestID = imageManager.requestImage(
-            for: choice.asset,
-            targetSize: targetSize,
-            contentMode: .aspectFill,
-            options: options
-        ) { [weak self] image, info in
+        let cacheKey = "\(choice.id):\(Int(targetSize.width))x\(Int(targetSize.height)):\(deliveryMode.rawValue)"
+        thumbnailCache.countLimit = 180
+        thumbnailCache.totalCostLimit = 48 * 1024 * 1024
+        if let cached = thumbnailCache.object(forKey: cacheKey as NSString) { onImage(cached, false) }
+        requestAssets[id] = choice.id
+        let request = imageManager.requestImage(for: choice.asset, targetSize: targetSize, contentMode: .aspectFill, options: options) { [weak self] image, info in
             let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
             let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-            if cancelled { return }
+            let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
             Task { @MainActor in
-                guard let self,
-                      self.requestGeneration == expectedGeneration,
-                      self.requestTokens[key] == token else { return }
-                onImage(image, inCloud)
+                guard let self, self.tickets.accepts(id, generation: generation) else { return }
+                if !cancelled {
+                    if let image {
+                        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+                        self.thumbnailCache.setObject(image, forKey: cacheKey as NSString, cost: cost)
+                    }
+                    onImage(image, inCloud)
+                }
+                if cancelled || !degraded {
+                    self.activeRequests.removeValue(forKey: id)
+                    self.requestAssets.removeValue(forKey: id)
+                    self.tickets.finish(id)
+                }
             }
         }
-        activeRequests[key] = requestID
+        activeRequests[id] = request
+        return id
     }
 
+    func cancelThumbnail(ticket: UUID) {
+        tickets.finish(ticket)
+        requestAssets.removeValue(forKey: ticket)
+        if let request = activeRequests.removeValue(forKey: ticket) { imageManager.cancelImageRequest(request) }
+    }
     func cancelThumbnail(for id: String) {
-        requestTokens.removeValue(forKey: id)
-        if let req = activeRequests.removeValue(forKey: id) {
-            imageManager.cancelImageRequest(req)
-        }
+        for ticket in requestAssets.filter({ $0.value == id }).map(\.key) { cancelThumbnail(ticket: ticket) }
     }
-
-    func cancelAllThumbnails() {
-        requestGeneration += 1
-        requestTokens.removeAll()
-        for req in activeRequests.values {
-            imageManager.cancelImageRequest(req)
-        }
+    func cancelAllThumbnails(clearCache: Bool = false) {
+        tickets.cancelAll()
+        requestAssets.removeAll()
+        for request in activeRequests.values { imageManager.cancelImageRequest(request) }
         activeRequests.removeAll()
-        imageManager.stopCachingImagesForAllAssets()
+        if clearCache { thumbnailCache.removeAllObjects(); imageManager.stopCachingImagesForAllAssets() }
+    }
+    func refreshVisibleThumbnails() {
+        guard isAuthorizedOrLimited else { return }
+        cancelAllThumbnails()
+        libraryRevision += 1
     }
 
     func presentLimitedPicker() {
@@ -370,7 +393,7 @@ private final class PhotoLibraryChangeBridge: NSObject, PHPhotoLibraryChangeObse
     }
 
     private func clearData() {
-        cancelAllThumbnails()
+        cancelAllThumbnails(clearCache: true)
         fetchResult = nil
         visibleItems = []
         albums = []
