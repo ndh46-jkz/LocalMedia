@@ -111,6 +111,12 @@ struct FriendlyError: Equatable, Sendable {
 enum ErrorPresenter {
     static func map(_ raw: String) -> FriendlyError {
         let lower = raw.lowercased()
+        if raw.hasPrefix("[P_") || raw.hasPrefix("[V_") {
+            let first = raw.components(separatedBy: "\n").first ?? raw
+            return FriendlyError(title: raw.hasPrefix("[P_") ? "Không thể dùng tài nguyên Ảnh này" : "Video chưa tương thích",
+                message: first, suggestion: "Bản gốc không thay đổi. Chi tiết kỹ thuật chỉ ghi loại tài nguyên/track và mã lỗi, không ghi tên tệp hoặc GPS.",
+                technicalDetail: raw, isUnverifiedOrUnsupported: true)
+        }
 
         if lower.contains("encrypted, missing, multiple or auxiliary tracks") {
             return FriendlyError(
@@ -248,13 +254,7 @@ struct MetadataSummary: Equatable, Sendable {
     let totalCount: Int
 
     var headlineVI: String {
-        if totalCount == 0 {
-            return "Không thấy trường metadata đọc được (dữ liệu riêng của hãng chưa xác minh)."
-        }
-        if warningCount == 0 && missingCount == 0 {
-            return "Giữ được \(preservedCount)/\(totalCount) trường nhận diện được."
-        }
-        return "Giữ \(preservedCount)/\(totalCount) trường · \(warningCount) trường cần lưu ý."
+        totalCount == 0 ? "Metadata chuyên sâu chưa xác minh." : "Chi tiết kỹ thuật; số trường không phải thước đo bảo toàn."
     }
 
     static func summarize(_ fields: [MetadataField]) -> MetadataSummary {

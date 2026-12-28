@@ -71,12 +71,14 @@ struct HomeView: View {
                 }
             }
             .onChange(of: model.preset) { _ in model.planText = ""; model.planSummary = nil }
+            .onChange(of: model.imageOutputFormat) { _ in model.planText = ""; model.planSummary = nil }
             .onChange(of: model.hint) { _ in model.planText = ""; model.planSummary = nil }
             .onChange(of: scenePhase) { phase in
                 if phase != .active {
                     model.background()
                 } else {
                     library.refreshAuthorization()
+                    library.refreshVisibleThumbnails()
                 }
             }
             .confirmationDialog(
@@ -305,6 +307,7 @@ private struct CompressionSetupView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     sourceCard
                     presetSection
+                    imageFormatSection
                     advancedSection
                     if model.busy {
                         progressCard
@@ -409,6 +412,15 @@ private struct CompressionSetupView: View {
         }
     }
 
+    private var imageFormatSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Định dạng ảnh đầu ra", selection: $model.imageOutputFormat) {
+                ForEach(ImageOutputFormat.allCases) { format in Text(format.titleVI).tag(format) }
+            }.disabled(model.busy)
+            Text("Áp dụng cho ảnh JPEG/HEIC. Tự động ưu tiên HEIC khi encoder hỗ trợ; giữ kích thước, hướng và profile màu. Định dạng thực tế hiển thị trong kết quả trước khi lưu. Đổi mức nén luôn đọc bản nguồn gốc.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(14).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
     private var advancedSection: some View {
         DisclosureGroup("Tùy chọn nâng cao (video)", isExpanded: $showAdvanced) {
             VStack(alignment: .leading, spacing: 10) {
