@@ -3,6 +3,8 @@ import ImageIO
 @preconcurrency import AVFoundation
 @preconcurrency import Photos
 
+enum PendingSource { case file(URL), photo(PhotoChoice) }
+
 @MainActor final class Coordinator: ObservableObject {
     @Published var stage = "Choose confirmed local media"
     @Published var busy = false
@@ -10,6 +12,7 @@ import ImageIO
     @Published var planText = ""
     @Published var source: URL?
     @Published var photos = [PhotoChoice]()
+    @Published var pending = [PendingSource]()
     @Published var warningAcknowledged = false
     @Published var exportAttempted = false
     @Published var preset: Preset = .balanced
@@ -22,6 +25,18 @@ import ImageIO
     init() {
         storage = JobStorage()
         stage = storage.recover() ?? stage
+    }
+    func enqueue(_ items: [PendingSource]) {
+        guard pending.count + items.count <= 20 else { stage = "Queue is limited to 20 pending items; choose fewer."; return }
+        pending += items
+        if !busy && source == nil { next() }
+    }
+    func next() {
+        guard !busy, source == nil, !pending.isEmpty else { return }
+        switch pending.removeFirst() {
+        case .file(let url): importFile(url)
+        case .photo(let item): importPhoto(item)
+        }
     }
     func cancel() { stop.cancel(); stage = "Stopping safely…" }
     func background() { if busy && stage != "Finishing save…" { cancel() } }

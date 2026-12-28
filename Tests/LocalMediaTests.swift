@@ -23,6 +23,14 @@ final class LocalMediaTests: XCTestCase {
         XCTAssertThrowsError(try Planner.diskRequired(stage: .max, output: .max, destinationCopy: true))
         XCTAssertEqual(try Planner.diskRequired(stage: 100, output: 200, destinationCopy: true), 500 + 64 * 1024 * 1024)
     }
+    func testTypedMetadataDoesNotConfuseTextAndNumberOrUnknown() {
+        let a: [String: MetadataValue] = ["latitude": .number(-10.5), "unknown": .unreadable]
+        let b: [String: MetadataValue] = ["latitude": .text("-10.5"), "unknown": .unreadable]
+        let result = MetadataDiff.compare(a, b)
+        XCTAssertEqual(result.first { $0.key == "latitude" }?.state, .unsupported)
+        XCTAssertEqual(result.first { $0.key == "unknown" }?.state, .unverified)
+        XCTAssertEqual(MetadataValue.capture(NSNumber(value: -10.5)), .number(-10.5))
+    }
     func testMetadataMismatchIsNotMissingOrTransformed() {
         let fields = MetadataDiff.compare(["GPS.LatitudeRef": "S", "date": "2026:12:28 +07:00"], ["GPS.LatitudeRef": "N"])
         XCTAssertEqual(fields.filter { $0.state == .unsupported }.count, 2)
@@ -63,7 +71,7 @@ final class LocalMediaTests: XCTestCase {
             let ctx = CGContext(data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
             ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
             let dst = CGImageDestinationCreateWithURL(src as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
-            CGImageDestinationAddImage(dst, ctx.makeImage()!, [kCGImagePropertyOrientation: orientation, kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:12:28 10:00:00", "OffsetTimeOriginal": "+07:00"], kCGImageDestinationLossyCompressionQuality: 0.99] as CFDictionary)
+            CGImageDestinationAddImage(dst, ctx.makeImage()!, [kCGImagePropertyOrientation: orientation, kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 10.5, kCGImagePropertyGPSLatitudeRef: "S", kCGImagePropertyGPSLongitude: 106.75, kCGImagePropertyGPSLongitudeRef: "E", kCGImagePropertyGPSAltitude: 8.5, kCGImagePropertyGPSAltitudeRef: 0], kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:12:28 10:00:00", "OffsetTimeOriginal": "+07:00"], kCGImageDestinationLossyCompressionQuality: 0.99] as CFDictionary)
             XCTAssertTrue(CGImageDestinationFinalize(dst))
             let before = try JobStorage.hash(src, stop: StopFlag())
             let result = try ImageEngine.run(source: src, dir: dir, preset: .balanced, stop: StopFlag())
@@ -71,8 +79,27 @@ final class LocalMediaTests: XCTestCase {
             XCTAssertGreaterThan(result.outputBytes, 0)
             XCTAssertEqual(try ImageEngine.inspect(result.output).properties["Orientation"] as? Int ?? 1, orientation)
             XCTAssertTrue(result.fields.contains { $0.key.contains("DateTimeOriginal") && $0.state == .preserved })
+            XCTAssertTrue(result.fields.contains { $0.key.contains("OffsetTimeOriginal") && $0.source == "+07:00" && $0.state == .preserved })
+            XCTAssertTrue(result.fields.contains { $0.key.contains("LatitudeRef") && $0.source == "S" && $0.state == .preserved })
+            XCTAssertTrue(result.fields.contains { $0.key.hasSuffix("Latitude") && $0.state == .preserved })
             try storage.clean(dir)
         }
+    }
+    func testHEICRecompressionAndSourceImmutable() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = JobStorage(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = try storage.make(), src = dir.appendingPathComponent("source.heic")
+        let ctx = CGContext(data: nil, width: 640, height: 480, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.3, green: 0.4, blue: 0.7, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
+        guard let dst = CGImageDestinationCreateWithURL(src as CFURL, UTType.heic.identifier as CFString, 1, nil) else { throw XCTSkip("Runtime HEIC destination unavailable") }
+        CGImageDestinationAddImage(dst, ctx.makeImage()!, [kCGImageDestinationLossyCompressionQuality: 0.99] as CFDictionary)
+        guard CGImageDestinationFinalize(dst) else { throw XCTSkip("Runtime HEIC encoder unavailable") }
+        let before = try JobStorage.hash(src, stop: StopFlag())
+        let result = try ImageEngine.run(source: src, dir: dir, preset: .compact, stop: StopFlag())
+        XCTAssertGreaterThan(result.outputBytes, 0)
+        XCTAssertEqual(result.output.pathExtension, "heic")
+        XCTAssertEqual(try JobStorage.hash(src, stop: StopFlag()), before)
     }
     func testTruncatedImageRejected() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

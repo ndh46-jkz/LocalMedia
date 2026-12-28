@@ -49,8 +49,8 @@ exports. No media, filenames, GPS or asset IDs in diagnostics/CI logs.
 
 ## Deliberate limits and remaining work
 
-- Current UI accepts one item at a time from Files or the authorized Photos list.
-  No multi-selection batch queue or automatic batch save.
+- The pending selection is bounded to 20 lightweight Photos/Files references, one
+  staged/ready item total. Review/save/close then manually load next. No auto-save.
 - No resizing/FPS caps, H.264 output option, PNG conversion, target-size/bitrate UI,
   diagnostics export, background work, extensions, direct VideoToolbox or P2 search.
 - Video allowlist is intentionally narrower: explicit Rec.709 video-range, simple
@@ -64,8 +64,8 @@ exports. No media, filenames, GPS or asset IDs in diagnostics/CI logs.
   support. Auxiliary detection covers known identifiers, not every proprietary field.
 - Unknown image metadata, XMP and private MakerNotes may not survive. Always show
   metadata warning, locally expose AVFoundation/ImageIO-visible comparisons, require
-  acknowledgment. Dates/offset strings are not inferred. GPS numeric equivalence is
-  conservative string readback (may warn on representational differences).
+  acknowledgment. Dates/offset strings are not inferred. GPS numbers are compared as typed numeric values; date offsets remain exact strings.
+  Unsupported value types are unverified, not preserved.
 - Preview is a single video player with source/output toggle; switching restarts
   playback. Images support tap zoom. Synchronized A/B seeking remains outstanding.
 - Ready files are released after verified save, Close or next-launch recovery. OS may clear Caches.
@@ -110,7 +110,7 @@ CI test names are evidence only when their run actually passes.
 | A11 | Stop flag and budget overflow tests; cancellation inside native engines and ENOSPC pending |
 | A12 | Owned cleanup/symlink/uncertain export recovery tests; lock/kill DEVICE_PENDING |
 | A13 | Hash/readback implemented; actual Photos/Files save and permission variation DEVICE_PENDING |
-| A14 | One active item; manual sequential workflow; multi-select batch unsupported |
+| A14 | Bounded 20-item selection and one active/staged/ready item; device batch tests pending |
 | A15 | DEVICE_PENDING: bytes, requested/actual bitrate, duration, RAM, thermal, text/motion A/B |
 | A16 | DEVICE_PENDING: LiveContainer version/iOS/signing; independent installation permissions |
 | A17 | Source fixture hashes and code review; airplane-mode/no-network device evidence pending |
@@ -122,7 +122,7 @@ Do not upload device media or logs containing private metadata.
 
 ## Risk / blocker ordering
 
-P0 before declaring P1 accepted: verified CI build/tests, complete audio/VFR/marker
+P0 before declaring P1 accepted: final CI build/tests and complete audio/VFR/marker
 and interruption/low-disk fixtures; intended-installation import/export tests; manual
 review that no source-destructive or cloud path exists. Do not label this MVP/complete
 until the mandatory acceptance gaps above are resolved. Any file failing content,
@@ -130,6 +130,6 @@ geometry, timing or color validation cannot be exported. Metadata-only uncertain
 requires the explicit per-item warning acknowledgment.
 
 P1: complete typed metadata/provenance inspection,
-controlled multi-item queue, improve cancellation
+expanded fault-injection coverage, improve cancellation
 fault injection and destination verification coverage. No request to change source.
 P2: device-calibrated preset/thermal/performance tuning only after P1 acceptance.

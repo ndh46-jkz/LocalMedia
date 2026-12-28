@@ -112,11 +112,11 @@ enum VideoEngine {
             colors: [AVVideoColorPrimariesKey: primaries!, AVVideoTransferFunctionKey: transfer!, AVVideoYCbCrMatrixKey: matrix!],
             fileType: brand == "qt  " ? .mov : .mp4, metadata: asset.metadata)
     }
-    static func metadata(_ items: [AVMetadataItem]) -> [String: String] {
-        var result = [String: String]()
+    static func metadata(_ items: [AVMetadataItem]) -> [String: MetadataValue] {
+        var result = [String: MetadataValue]()
         for (i, item) in items.enumerated() {
             let key = "\(item.identifier?.rawValue ?? String(describing: item.key)).\(item.extendedLanguageTag ?? "und").\(i)"
-            result[key] = String(describing: item.value)
+            result[key] = item.value.map { MetadataValue.capture($0) } ?? .unreadable
         }
         return result
     }

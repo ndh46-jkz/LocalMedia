@@ -13,6 +13,7 @@ struct HomeView: View {
     @State private var showPhotos = false
     @State private var confirmLocal = false
     @State private var previewSource = false
+    @State private var selectedPhotos = Set<String>()
     var body: some View {
         NavigationStack {
             Form {
@@ -34,6 +35,13 @@ struct HomeView: View {
                     }
                     if model.source != nil { Text("One item staged; close it before choosing the next.") }
                 }.disabled(model.busy || model.source != nil)
+                if !model.pending.isEmpty {
+                    Section("Pending selection: \(model.pending.count) / 20") {
+                        Text("Only the active item is staged. Review/save or close it before loading the next.")
+                        Button("Load next item") { model.next() }.disabled(model.busy || model.source != nil)
+                        Button("Clear pending selection") { model.pending = [] }.disabled(model.busy)
+                    }
+                }
                 Section("Compression plan") {
                     Picker("Preset", selection: $model.preset) { ForEach(Preset.allCases) { Text($0.rawValue).tag($0) } }
                     Picker("Content hint", selection: $model.hint) { ForEach(ContentHint.allCases) { Text($0.rawValue).tag($0) } }
@@ -65,6 +73,7 @@ struct HomeView: View {
                                 VStack(alignment: .leading) {
                                     Text("\(field.key): \(field.state.rawValue.uppercased())").font(.caption.bold())
                                     Text("Source: \(field.source)\nOutput: \(field.target)").font(.caption).textSelection(.enabled)
+                                    Text(field.provenance + (field.unit.map { " • " + $0 } ?? "")).font(.caption2)
                                 }
                             }
                             Text("Photos library properties are separate from embedded metadata. Dates/GPS not inferred. Full decode checks readability, not perceptual quality.").font(.caption)
@@ -85,8 +94,8 @@ struct HomeView: View {
             .confirmationDialog("Choose a known-local file", isPresented: $confirmLocal, titleVisibility: .visible) {
                 Button("I confirm local residency") { importing = true }
             } message: { Text("Use On My iPhone or independently downloaded files. Unknown provider residency cannot be guaranteed; do not select cloud-only media.") }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .movie]) { value in
-                switch value { case .success(let url): model.importFile(url); case .failure: model.stage = "Files selection unavailable or cancelled." }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .movie], allowsMultipleSelection: true) { value in
+                switch value { case .success(let urls): model.enqueue(urls.map { .file($0) }); case .failure: model.stage = "Files selection unavailable or cancelled." }
             }
             .fileImporter(isPresented: $exporting, allowedContentTypes: [.folder]) { value in
                 switch value { case .success(let folder): model.saveFiles(folder); case .failure: model.stage = "Destination selection unavailable or cancelled." }
@@ -95,7 +104,17 @@ struct HomeView: View {
                 NavigationStack {
                     List {
                         if model.photos.isEmpty { Text("No authorized assets. Limited access is supported; update selection in Settings or use local Files.") }
-                        ForEach(model.photos) { item in Button(item.title) { showPhotos = false; model.importPhoto(item) } }
+                        ForEach(model.photos) { item in
+                            Button {
+                                if selectedPhotos.contains(item.id) { selectedPhotos.remove(item.id) }
+                                else if selectedPhotos.count < 20 { selectedPhotos.insert(item.id) }
+                            } label: { Label(item.title, systemImage: selectedPhotos.contains(item.id) ? "checkmark.circle.fill" : "circle") }
+                        }
+                        Button("Queue selected (\(selectedPhotos.count))") {
+                            let items = model.photos.filter { selectedPhotos.contains($0.id) }
+                            selectedPhotos = []; showPhotos = false
+                            model.enqueue(items.map { .photo($0) })
+                        }.disabled(selectedPhotos.isEmpty)
                     }.navigationTitle("Local Photos").toolbar { Button("Close") { showPhotos = false } }
                 }
             }

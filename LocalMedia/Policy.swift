@@ -1,4 +1,6 @@
 import Foundation
+import CoreFoundation
+import CryptoKit
 
 enum Preset: String, CaseIterable, Identifiable, Codable, Sendable {
     case preserve = "Preserve", balanced = "Balanced", compact = "Compact", extreme = "Extreme"
@@ -62,13 +64,50 @@ enum FieldState: String, Sendable { case preserved, transformed, unsupported, mi
 struct MetadataField: Identifiable, Sendable {
     var id: String { key }
     let key: String, source: String, target: String, state: FieldState
+    var provenance: String { "Embedded file (ImageIO / AVFoundation)" }
+    var unit: String? {
+        if key.hasSuffix("Latitude") || key.hasSuffix("Longitude") { return "degrees; hemisphere is a separate reference field" }
+        if key.hasSuffix("Altitude") { return "meters; altitude reference is separate" }
+        return nil
+    }
+}
+indirect enum MetadataValue: Equatable, Sendable {
+    case text(String), number(Double), date(Date), flag(Bool), sequence([MetadataValue]), dataDigest(String), unreadable
+    static func capture(_ value: Any) -> MetadataValue {
+        if let n = value as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return .flag(n.boolValue) }
+            return n.doubleValue.isFinite ? .number(n.doubleValue) : .unreadable
+        }
+        if let date = value as? Date { return .date(date) }
+        if let text = value as? String { return text.utf8.count <= 65536 ? .text(text) : .unreadable }
+        if let data = value as? Data, data.count <= 1024 * 1024 { return .dataDigest(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()) }
+        if let array = value as? [Any], array.count <= 1024 { return .sequence(array.map(capture)) }
+        return .unreadable
+    }
+    var display: String {
+        switch self {
+        case .text(let s): s
+        case .number(let n): String(n)
+        case .date(let d): d.ISO8601Format()
+        case .flag(let b): String(b)
+        case .sequence(let a): a.map(\.display).joined(separator: ", ")
+        case .dataDigest(let s): "Data SHA256: " + s
+        case .unreadable: "Unreadable / unsupported value type"
+        }
+    }
 }
 enum MetadataDiff {
     static func compare(_ source: [String: String], _ target: [String: String]) -> [MetadataField] {
+        compare(source.mapValues { .text($0) }, target.mapValues { .text($0) })
+    }
+    static func compare(_ source: [String: MetadataValue], _ target: [String: MetadataValue]) -> [MetadataField] {
         Set(source.keys).union(target.keys).sorted().map { key in
             let a = source[key], b = target[key]
-            return MetadataField(key: key, source: a ?? "Absent", target: b ?? "Absent",
-                state: a == nil ? .missing : (a == b ? .preserved : .unsupported))
+            let state: FieldState
+            if a == .unreadable || b == .unreadable { state = .unverified }
+            else if a == nil { state = .missing }
+            else { state = a == b ? .preserved : .unsupported }
+            return MetadataField(key: key, source: a?.display ?? "Absent", target: b?.display ?? "Absent", state: state)
         }
     }
 }

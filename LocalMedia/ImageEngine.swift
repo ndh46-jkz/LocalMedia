@@ -55,13 +55,13 @@ enum ImageEngine {
         "{GPS}": ["Latitude", "LatitudeRef", "Longitude", "LongitudeRef", "Altitude", "AltitudeRef", "TimeStamp", "DateStamp", "GPSVersion"],
         "{IPTC}": ["ObjectName", "Caption/Abstract", "CopyrightNotice", "Byline", "Keywords", "DateCreated", "TimeCreated"]
     ]
-    static func snapshot(_ props: [String: Any]) -> [String: String] {
-        var flat = [String: String]()
+    static func snapshot(_ props: [String: Any]) -> [String: MetadataValue] {
+        var flat = [String: MetadataValue]()
         for (group, values) in props {
             if let dict = values as? [String: Any] {
-                for (key, value) in dict { flat["\(group).\(key)"] = String(describing: value) }
+                for (key, value) in dict { flat["\(group).\(key)"] = MetadataValue.capture(value) }
             } else if ["Orientation", "ProfileName", "ColorModel", "Depth"].contains(group) {
-                flat[group] = String(describing: values)
+                flat[group] = MetadataValue.capture(values)
             }
         }
         // Technical and stale offset fields are deliberately omitted, never copied verbatim.
