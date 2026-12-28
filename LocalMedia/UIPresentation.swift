@@ -193,11 +193,20 @@ enum ErrorPresenter {
                 isUnverifiedOrUnsupported: true
             )
         }
+        if lower.contains("transparency") || lower.contains("alpha channel") {
+            return FriendlyError(
+                title: "Ảnh có kênh trong suốt (alpha)",
+                message: "LocalMedia không tự động bỏ kênh alpha để tránh mất nền trong suốt của ảnh PNG.",
+                suggestion: "Giữ nguyên ảnh gốc hoặc chọn ảnh không có nền trong suốt.",
+                technicalDetail: raw,
+                isUnverifiedOrUnsupported: true
+            )
+        }
         if lower.contains("depth, matte or hdr gain-map") || lower.contains("30 mp") || lower.contains("8-bit rgb") {
             return FriendlyError(
-                title: "Định dạng ảnh vượt phạm vi P1",
-                message: "P1 chỉ hỗ trợ ảnh JPEG/HEIC đơn, không trong suốt, 8-bit RGB tối đa 30 MP và không kèm dữ liệu depth/matte/HDR gain-map.",
-                suggestion: "Giữ nguyên ảnh gốc nếu bạn cần bảo toàn dữ liệu chiều sâu hoặc HDR.",
+                title: "Định dạng ảnh chưa được hỗ trợ",
+                message: "Chỉ hỗ trợ ảnh JPEG/HEIC/PNG đơn, không trong suốt, 8-bit RGB tối đa 30 MP và không kèm dữ liệu depth/matte/HDR gain-map.",
+                suggestion: "Giữ nguyên ảnh gốc nếu bạn cần bảo toàn dữ liệu chiều sâu, alpha hoặc HDR.",
                 technicalDetail: raw,
                 isUnverifiedOrUnsupported: true
             )
