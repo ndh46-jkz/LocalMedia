@@ -20,7 +20,9 @@ enum EssentialKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .captureTime: return key.contains("datetimeoriginal") || key.contains("quicktime.creationdate") || key.contains("common/creationdate")
         case .timezone: return key.contains("offsettime") || key.contains("timezone")
-        case .location: return key.contains("{gps}") || key.hasPrefix("gps.") || key.contains("location.iso6709") || key == "timed.location"
+        case .location:
+            let coordinates = ["latitude", "latituderef", "longitude", "longituderef", "altitude", "altituderef", "mapdatum"]
+            return ((key.contains("{gps}") || key.hasPrefix("gps.")) && coordinates.contains(where: { key.hasSuffix("." + $0) })) || key.contains("location.iso6709") || key == "timed.location"
         case .orientation: return key == "orientation" || key == "essential.orientation"
         case .color: return ["profilename", "colormodel", "depth", "essential.color"].contains(key)
         case .audiovisual: return key == "essential.audiovisual"

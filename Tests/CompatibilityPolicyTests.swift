@@ -28,7 +28,7 @@ final class CompatibilityPolicyTests: XCTestCase {
         }
     }
     func testBestEffortMetadataDoesNotRequireAcknowledgment() {
-        let technical = [MetadataField(key: "{Exif}.MakerNote", source: "opaque", target: "Absent", state: .unsupported), MetadataField(key: "{Exif}.LensModel", source: "lens", target: "Absent", state: .unsupported)]
+        let technical = [MetadataField(key: "{Exif}.MakerNote", source: "opaque", target: "Absent", state: .unsupported), MetadataField(key: "{Exif}.LensModel", source: "lens", target: "Absent", state: .unsupported), MetadataField(key: "{GPS}.Speed", source: "1", target: "Absent", state: .unsupported)]
         XCTAssertFalse(PracticalMetadataPolicy.needsAcknowledgment(fields: technical, hasSavings: true))
         XCTAssertTrue(PracticalMetadataPolicy.needsAcknowledgment(fields: technical, hasSavings: false))
         for key in ["{Exif}.DateTimeOriginal", "{Exif}.OffsetTimeOriginal", "{GPS}.Latitude", "Orientation", "essential.color", "timed.location"] {

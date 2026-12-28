@@ -13,7 +13,7 @@ enum PhotosAdapter {
             if type == .adjustmentBaseVideo { return "adjustmentBaseVideo" }
             if type == .photoProxy { return "photoProxy" }
         }
-        switch type {
+        return switch type {
         case .photo: "photo"
         case .video: "video"
         case .audio: "audio"
