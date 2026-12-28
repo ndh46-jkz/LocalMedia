@@ -1,137 +1,546 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import AVKit
+@preconcurrency import Photos
 
-@main struct LocalMediaApp: App {
-    var body: some Scene { WindowGroup { HomeView() } }
-}
-struct HomeView: View {
-    @StateObject private var model = Coordinator()
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var importing = false
-    @State private var exporting = false
-    @State private var showPhotos = false
-    @State private var confirmLocal = false
-    @State private var previewSource = false
-    @State private var selectedPhotos = Set<String>()
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Local processing • save copies only") {
-                    Text("No source deletion or replacement. Only confirmed local files; the system picker/provider may itself download or sync. Photos exports may sync through your OS settings.")
-                    DisclosureGroup("Privacy and installation") {
-                        Text("No app network, analytics or external encoder. Cloud-only Photos resources are declined. LiveContainer shares permissions and has no guest sandbox isolation: use trusted test media only. Independent SideStore installation is recommended for private data.")
-                    }
-                }
-                DisclosureGroup("Local diagnostics") {
-                    Text("Up to 50 technical job records; no filenames, asset IDs, paths, GPS or content. Never uploaded.")
-                    Text("Records: \(Diagnostics.read().count)")
-                    Button("Clear diagnostics") { Diagnostics.clear() }
-                }
-                Section("Input") {
-                    Button("Choose local file") { confirmLocal = true }
-                    Button("Browse authorized Photos (latest 100)") {
-                        Task { model.photos = await PhotosAdapter.list(); showPhotos = true }
-                    }
-                    if model.source != nil { Text("One item staged; close it before choosing the next.") }
-                }.disabled(model.busy || model.source != nil)
-                if !model.pending.isEmpty {
-                    Section("Pending selection: \(model.pending.count) / 20") {
-                        Text("Only the active item is staged. Review/save or close it before loading the next.")
-                        Button("Load next item") { model.next() }.disabled(model.busy || model.source != nil)
-                        Button("Clear pending selection") { model.pending = [] }.disabled(model.busy)
-                    }
-                }
-                Section("Compression plan") {
-                    Picker("Preset", selection: $model.preset) { ForEach(Preset.allCases) { Text($0.rawValue).tag($0) } }
-                    Picker("Content hint", selection: $model.hint) { ForEach(ContentHint.allCases) { Text($0.rawValue).tag($0) } }
-                    if model.preset == .extreme { Text("Extreme is lossy and can visibly degrade text and motion.").foregroundStyle(.orange) }
-                    Button("Inspect and show plan") { model.previewPlan() }.disabled(model.source == nil)
-                    if !model.planText.isEmpty {
-                        Text(model.planText)
-                        Button("Encode this plan") { model.encode() }.disabled(model.result != nil)
-                    }
-                }.disabled(model.busy || model.result != nil)
-                Section("Status") {
-                    Text(model.stage).textSelection(.enabled)
-                    if model.busy {
-                        ProgressView()
-                        if model.stage != "Finishing save…" { Button("Cancel safely") { model.cancel() } }
-                    }
-                }
-                if let result = model.result {
-                    Section("Review result") {
-                        Text("Source: \(result.sourceBytes.formatted()) bytes • Output: \(result.outputBytes.formatted()) bytes")
-                        if result.outputBytes >= result.sourceBytes { Text("Output is larger than source. Saving is optional and creates another copy.").foregroundStyle(.orange) }
-                        Toggle("Preview source (A) / output (B)", isOn: $previewSource)
-                        MediaPreview(url: previewSource ? result.source : result.output, video: result.isVideo)
-                            .id(previewSource).frame(height: 240)
-                        Text(result.warning).foregroundStyle(.orange)
-                        DisclosureGroup("Embedded metadata comparison") {
-                            if result.fields.isEmpty { Text("No AVFoundation/ImageIO-visible fields found; proprietary metadata remains unverified.") }
-                            ForEach(result.fields) { field in
-                                VStack(alignment: .leading) {
-                                    Text("\(field.key): \(field.state.rawValue.uppercased())").font(.caption.bold())
-                                    Text("Source: \(field.source)\nOutput: \(field.target)").font(.caption).textSelection(.enabled)
-                                    Text(field.provenance + (field.unit.map { " • " + $0 } ?? "")).font(.caption2)
-                                }
-                            }
-                            Text("Photos library properties are separate from embedded metadata. Dates/GPS not inferred. Full decode checks readability, not perceptual quality.").font(.caption)
-                        }
-                        Toggle("I reviewed the warnings and want a new copy", isOn: $model.warningAcknowledged)
-                        Button("Save new copy to Photos") { model.savePhotos() }.disabled(!model.warningAcknowledged || model.busy || model.exportAttempted)
-                        Button("Save new copy to confirmed local folder") { exporting = true }.disabled(!model.warningAcknowledged || model.busy || model.exportAttempted)
-                    }
-                }
-                if model.source != nil || model.result != nil {
-                    Button("Close item and release private staging") { model.release() }.disabled(model.busy)
-                }
-            }
-            .navigationTitle("LocalMedia")
-            .onChange(of: model.preset) { _ in model.planText = "" }
-            .onChange(of: model.hint) { _ in model.planText = "" }
-            .onChange(of: scenePhase) { phase in if phase != .active { model.background() } }
-            .confirmationDialog("Choose a known-local file", isPresented: $confirmLocal, titleVisibility: .visible) {
-                Button("I confirm local residency") { importing = true }
-            } message: { Text("Use On My iPhone or independently downloaded files. Unknown provider residency cannot be guaranteed; do not select cloud-only media.") }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .movie], allowsMultipleSelection: true) { value in
-                switch value { case .success(let urls): model.enqueue(urls.map { .file($0) }); case .failure: model.stage = "Files selection unavailable or cancelled." }
-            }
-            .fileImporter(isPresented: $exporting, allowedContentTypes: [.folder]) { value in
-                switch value { case .success(let folder): model.saveFiles(folder); case .failure: model.stage = "Destination selection unavailable or cancelled." }
-            }
-            .sheet(isPresented: $showPhotos) {
-                NavigationStack {
-                    List {
-                        if model.photos.isEmpty { Text("No authorized assets. Limited access is supported; update selection in Settings or use local Files.") }
-                        ForEach(model.photos) { item in
-                            Button {
-                                if selectedPhotos.contains(item.id) { selectedPhotos.remove(item.id) }
-                                else if selectedPhotos.count < 20 { selectedPhotos.insert(item.id) }
-                            } label: { Label(item.title, systemImage: selectedPhotos.contains(item.id) ? "checkmark.circle.fill" : "circle") }
-                        }
-                        Button("Queue selected (\(selectedPhotos.count))") {
-                            let items = model.photos.filter { selectedPhotos.contains($0.id) }
-                            selectedPhotos = []; showPhotos = false
-                            model.enqueue(items.map { .photo($0) })
-                        }.disabled(selectedPhotos.isEmpty)
-                    }.navigationTitle("Local Photos").toolbar { Button("Close") { showPhotos = false } }
-                }
-            }
+enum HomeTab: String, CaseIterable, Identifiable {
+    case photos = "photos"
+    case files = "files"
+    var id: String { rawValue }
+    var titleVI: String {
+        switch self {
+        case .photos: "Thư viện ảnh"
+        case .files: "Tệp"
         }
     }
 }
-struct MediaPreview: View {
-    let url: URL, video: Bool
-    @State private var player: AVPlayer?
-    @State private var zoom = 1.0
+
+@main struct LocalMediaApp: App {
+    var body: some Scene {
+        WindowGroup {
+            HomeView()
+        }
+    }
+}
+
+struct HomeView: View {
+    @StateObject private var model = Coordinator()
+    @StateObject private var library = PhotoLibraryModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var selectedTab: HomeTab = .photos
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var confirmLocal = false
+    @State private var confirmExtreme = false
+    @State private var showPrivacySheet = false
+
     var body: some View {
-        Group {
-            if video { VideoPlayer(player: player).onAppear { player = AVPlayer(url: url) }.onDisappear { player?.pause(); player = nil } }
-            else if let image = UIImage(contentsOfFile: url.path) {
-                ScrollView([.horizontal, .vertical]) {
-                    Image(uiImage: image).resizable().scaledToFit().frame(width: 300 * zoom, height: 220 * zoom)
-                        .onTapGesture { zoom = zoom == 1 ? 2 : 1 }
+        NavigationStack {
+            Group {
+                if let result = model.result {
+                    ResultReviewView(
+                        model: model,
+                        result: result,
+                        onRequestFilesExport: { exporting = true },
+                        onDismiss: {
+                            model.lastSavedMessage = nil
+                            model.release()
+                        }
+                    )
+                } else if model.source != nil {
+                    CompressionSetupView(
+                        model: model,
+                        onStartTap: handleStartTap,
+                        onCloseTap: { model.release() }
+                    )
+                } else {
+                    mainPickerView
+                }
+            }
+            .toolbar {
+                if model.result == nil && model.source == nil {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            showPrivacySheet = true
+                        } label: {
+                            Image(systemName: "info.circle")
+                        }
+                        .accessibilityLabel("Quyền riêng tư và chẩn đoán cục bộ")
+                    }
+                }
+            }
+            .onChange(of: model.preset) { _ in model.planText = ""; model.planSummary = nil }
+            .onChange(of: model.hint) { _ in model.planText = ""; model.planSummary = nil }
+            .onChange(of: scenePhase) { phase in
+                if phase != .active {
+                    model.background()
+                } else {
+                    library.refreshAuthorization()
+                }
+            }
+            .confirmationDialog(
+                "Xác nhận tệp đang có sẵn trên máy",
+                isPresented: $confirmLocal,
+                titleVisibility: .visible
+            ) {
+                Button("Tôi xác nhận tệp ở trên máy") { importing = true }
+                Button("Hủy", role: .cancel) {}
+            } message: {
+                Text("Chỉ chọn tệp trong Trên iPhone của tôi hoặc đã tải hoàn toàn về máy. Tránh tệp chỉ nằm trên iCloud.")
+            }
+            .confirmationDialog(
+                "Xác nhận dùng mức Nén mạnh",
+                isPresented: $confirmExtreme,
+                titleVisibility: .visible
+            ) {
+                Button("Tiếp tục nén mạnh", role: .destructive) { model.startCompression() }
+                Button("Chọn mức khác", role: .cancel) {}
+            } message: {
+                Text("Mức Nén mạnh là nén có mất dữ liệu cao và có thể làm giảm rõ độ nét chữ và chi tiết chuyển động.")
+            }
+            .fileImporter(
+                isPresented: $importing,
+                allowedContentTypes: [.image, .movie],
+                allowsMultipleSelection: true
+            ) { value in
+                switch value {
+                case .success(let urls):
+                    model.enqueue(urls.map { .file($0) })
+                case .failure:
+                    model.stage = "Không thể mở trình chọn Tệp hoặc đã hủy."
+                }
+            }
+            .fileImporter(
+                isPresented: $exporting,
+                allowedContentTypes: [.folder]
+            ) { value in
+                switch value {
+                case .success(let folder):
+                    model.saveFiles(folder)
+                case .failure:
+                    model.stage = "Không thể chọn thư mục lưu hoặc đã hủy."
+                }
+            }
+            .sheet(isPresented: $showPrivacySheet) {
+                PrivacyDiagnosticsSheet()
+            }
+        }
+    }
+
+    private var mainPickerView: some View {
+        VStack(spacing: 0) {
+            // Subtle offline status & saved confirmation banner
+            if let saved = model.lastSavedMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(.green)
+                    Text(saved)
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Button {
+                        model.lastSavedMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Ẩn thông báo")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.green.opacity(0.12))
+            }
+
+            if let error = model.friendlyError {
+                VStack(spacing: 6) {
+                    ErrorBannerView(error: error)
+                    HStack {
+                        Spacer()
+                        Button("Ẩn") { model.resetError() }
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+
+            if model.busy {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(model.stage)
+                        .font(.subheadline)
+                    Spacer()
+                    Button("Hủy") { model.cancel() }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color(.secondarySystemBackground))
+            }
+
+            if !model.pending.isEmpty {
+                pendingQueueBanner
+            }
+
+            Picker("Nguồn media", selection: $selectedTab) {
+                ForEach(HomeTab.allCases) { tab in
+                    Text(tab.titleVI).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(.systemBackground))
+
+            if selectedTab == .photos {
+                MediaBrowserView(
+                    library: library,
+                    pendingCount: model.pending.count,
+                    onQueue: { items in
+                        model.enqueue(items.map { .photo($0) })
+                    }
+                )
+            } else {
+                filesTabView
+            }
+        }
+        .navigationTitle("LocalMedia")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var pendingQueueBanner: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Hàng đợi: \(model.pending.count) / \(SelectionPolicy.maxQueueCount) mục")
+                    .font(.caption.weight(.semibold))
+                Text("Chỉ xử lý 1 mục mỗi lần. Bản gốc luôn an toàn.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Xóa") {
+                model.pending = []
+            }
+            .font(.caption)
+            .buttonStyle(.bordered)
+            .disabled(model.busy)
+
+            Button("Tiếp theo") {
+                model.next()
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.borderedProminent)
+            .disabled(model.busy || model.source != nil)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.08))
+    }
+
+    private var filesTabView: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                VStack(spacing: 10) {
+                    Image(systemName: "folder.badge.gearshape")
+                        .font(.system(size: 46))
+                        .foregroundStyle(.tint)
+                    Text("Chọn tệp cục bộ")
+                        .font(.title3.weight(.semibold))
+                    Text("Hỗ trợ ảnh JPEG/HEIC (tối đa 30 MP, 8-bit RGB) và video MOV/MP4 chuẩn SDR Rec.709. Không tải tệp từ đám mây.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.top, 28)
+
+                Button {
+                    confirmLocal = true
+                } label: {
+                    Label("Chọn tệp trên máy", systemImage: "plus.circle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(model.busy || model.source != nil)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Xử lý cục bộ • chỉ lưu bản sao", systemImage: "wifi.slash")
+                        .font(.subheadline.weight(.semibold))
+                    Text("• Ứng dụng không kết nối mạng, nhưng trình chọn/provider của iOS (Files/Photos) vẫn có thể tự đồng bộ hoặc tải ngoài ứng dụng.\n• Để kiểm thử offline nghiêm ngặt, dùng mục Trên iPhone của tôi và bật Chế độ máy bay.\n• Không xóa hoặc ghi đè tệp gốc; hàng đợi tối đa 20 mục, xử lý từng mục một.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private func handleStartTap() {
+        if model.preset == .extreme {
+            confirmExtreme = true
+        } else {
+            model.startCompression()
+        }
+    }
+}
+
+private struct CompressionSetupView: View {
+    @ObservedObject var model: Coordinator
+    let onStartTap: () -> Void
+    let onCloseTap: () -> Void
+
+    @State private var showAdvanced = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    sourceCard
+                    presetSection
+                    advancedSection
+                    if model.busy {
+                        progressCard
+                    }
+                    if let error = model.friendlyError {
+                        ErrorBannerView(error: error)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+
+            bottomActionBar
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Mức nén")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button("Đóng") { onCloseTap() }
+                    .disabled(model.busy)
+            }
+        }
+    }
+
+    private var sourceCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: model.choice?.asset.mediaType == .video ? "video.fill" : "photo.fill")
+                .font(.title2)
+                .foregroundStyle(.tint)
+                .frame(width: 44, height: 44)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.sourceDescription ?? "Mục đã chọn")
+                    .font(.subheadline.weight(.semibold))
+                Text(model.pending.isEmpty
+                     ? "Bản gốc an toàn — chỉ đọc bản tạm cục bộ."
+                     : "Còn \(model.pending.count) mục trong hàng đợi sau mục này.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var presetSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Chọn mức nén")
+                .font(.headline)
+            Text("Giữ nguyên độ phân giải và FPS/VFR gốc. Tùy chọn giảm độ phân giải/FPS chưa có ở P1.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ForEach(Preset.allCases) { p in
+                let isSelected = model.preset == p
+                Button {
+                    model.preset = p
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(p.displayNameVI)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text(p.badgeTextVI)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(p == .extreme ? .orange : (p == .balanced ? Color.accentColor : .secondary))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        (p == .extreme ? Color.orange : Color.accentColor).opacity(p == .extreme || p == .balanced ? 0.14 : 0.08),
+                                        in: Capsule()
+                                    )
+                            }
+                            Text(p.shortDescriptionVI)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(model.busy)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+    }
+
+    private var advancedSection: some View {
+        DisclosureGroup("Tùy chọn nâng cao (video)", isExpanded: $showAdvanced) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Gợi ý nội dung giúp điều chỉnh trần bitrate HEVC trong phạm vi P1:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Loại nội dung", selection: $model.hint) {
+                    ForEach(ContentHint.allCases) { h in
+                        Text(h.displayNameVI).tag(h)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(model.busy)
+
+                Text(model.hint.shortDescriptionVI)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 8)
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var progressCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(model.stage)
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+            }
+            Text("Quá trình gồm kiểm tra cấu trúc, nén, giải mã kiểm chứng và đọc lại metadata. Không tắt ứng dụng khi đang xử lý.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var bottomActionBar: some View {
+        VStack(spacing: 8) {
+            if model.busy {
+                if model.phase != .saving {
+                    Button(role: .cancel) {
+                        model.cancel()
+                    } label: {
+                        Label("Hủy an toàn", systemImage: "stop.circle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+            } else {
+                Button(action: onStartTap) {
+                    Label("Bắt đầu nén", systemImage: "bolt.circle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider()
+        }
+    }
+}
+
+private struct PrivacyDiagnosticsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var recordCount: Int = Diagnostics.read().count
+
+    private var appVersionLabel: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        return "\(short) (build \(build))"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Quyền riêng tư & offline") {
+                    Text("LocalMedia xử lý cục bộ trên thiết bị, không kết nối mạng, không phân tích người dùng và không dùng encoder bên ngoài.")
+                        .font(.subheadline)
+                    Text("Bản gốc không bao giờ bị xóa hoặc ghi đè. Tệp chỉ trên iCloud sẽ bị từ chối; tuy nhiên ứng dụng không thể đảm bảo iOS (iCloud Photos hoặc Files provider) ngừng đồng bộ ngoài app.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("Lưu ý cài đặt: LiveContainer dùng chung quyền hệ thống và không cô lập sandbox giữa các app con. Với dữ liệu riêng tư, nên cài độc lập qua SideStore.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Section("Nhật ký kỹ thuật cục bộ") {
+                    Text("Giữ tối đa 50 bản ghi kỹ thuật tổng hợp (dung lượng, thời gian, mức nhiệt, số cảnh báo metadata). Không chứa tên tệp, ID ảnh, đường dẫn, GPS hay nội dung.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text("Số bản ghi hiện có")
+                        Spacer()
+                        Text("\(recordCount)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Xóa nhật ký cục bộ", role: .destructive) {
+                        Diagnostics.clear()
+                        recordCount = Diagnostics.read().count
+                    }
+                    .disabled(recordCount == 0)
+                }
+                Section("Phiên bản") {
+                    HStack {
+                        Text("Phiên bản")
+                        Spacer()
+                        Text(appVersionLabel)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("Phạm vi engine")
+                        Spacer()
+                        Text("P1 baseline")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Thông tin")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Đóng") { dismiss() }
                 }
             }
         }
