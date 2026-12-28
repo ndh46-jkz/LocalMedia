@@ -1,3 +1,5 @@
+> Historical P1 report. For the current Vietnamese UI compatibility update and revised metadata/resource policy, see [ENGINE_COMPAT_HANDOFF.md](ENGINE_COMPAT_HANDOFF.md).
+
 # LocalMedia P1 handoff — device acceptance pending
 
 Repository: https://github.com/ndh46-jkz/LocalMedia • branch `main`.
