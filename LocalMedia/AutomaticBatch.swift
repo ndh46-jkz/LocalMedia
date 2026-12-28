@@ -113,6 +113,7 @@ enum BatchWork {
         session = BatchSession(ids: ids, configuration: configuration); recoveryChoice = false
         resume()
     }
+    var awaitingPause: Bool { pauseRequested && running }
     func pause() { pauseRequested = true; phase = "Đang tạm dừng… Hoàn tất mục hiện tại tại điểm an toàn." }
     func end() {
         endRequested = true

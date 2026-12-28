@@ -39,9 +39,9 @@ struct AutomaticBatchView: View {
                     ProgressView(value: Double(session.processed), total: Double(max(1, session.items.count)))
                     Text("\(session.processed)/\(session.items.count) · đã lưu \(session.saved)")
                     Text("Dưới ngưỡng: \(session.items.filter { $0.state == .low }.count) · bỏ qua: \(session.items.filter { $0.state == .skipped }.count) · lỗi/cần kiểm tra: \(session.items.filter { $0.state == .failed || $0.state == .needsReview }.count)")
-                    Text(batch.phase)
+                    Text(batch.awaitingPause ? "Đang tạm dừng… Hoàn tất mục hiện tại tại điểm an toàn." : batch.phase)
                     if let message = batch.message { Text(message) }
-                    if batch.running { Button("Tạm dừng") { batch.pause() } }
+                    if batch.running { Button("Tạm dừng") { batch.pause() }.disabled(batch.awaitingPause) }
                     else if !session.ended { Button("Tiếp tục đúng phiên") { batch.resume() } }
                     Button("Kết thúc phiên") { batch.end() }.disabled(batch.running && session.ended)
                 }
@@ -62,7 +62,7 @@ struct AutomaticBatchView: View {
                             }
                         }
                         Button("Xóa các bản gốc đủ điều kiện", role: .destructive) { confirmDelete = true }
-                        Button("Giữ cả hai bản") { chosen = [] }
+                        Button("Giữ cả hai bản") { chosen = []; batch.message = "Đã chọn giữ cả hai bản; không yêu cầu xóa nguồn." }
                         if session.items.contains(where: { $0.deletion == .uncertain }) { Button("Xác minh lại trạng thái xóa chưa rõ") { batch.recheckDeletion() } }
                     }
                 }
