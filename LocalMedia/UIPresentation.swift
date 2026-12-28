@@ -249,36 +249,6 @@ enum ErrorPresenter {
     }
 }
 
-struct MetadataSummary: Equatable, Sendable {
-    let preservedCount: Int
-    let warningCount: Int
-    let missingCount: Int
-    let transformedCount: Int
-    let totalCount: Int
-
-    var headlineVI: String {
-        totalCount == 0 ? "Metadata chuyên sâu chưa xác minh." : "Chi tiết kỹ thuật; số trường không phải thước đo bảo toàn."
-    }
-
-    static func summarize(_ fields: [MetadataField]) -> MetadataSummary {
-        var preserved = 0, warning = 0, missing = 0, transformed = 0
-        for f in fields {
-            switch f.state {
-            case .preserved: preserved += 1
-            case .transformed: transformed += 1
-            case .unsupported, .unverified: warning += 1
-            case .missing: missing += 1
-            }
-        }
-        return MetadataSummary(
-            preservedCount: preserved,
-            warningCount: warning,
-            missingCount: missing,
-            transformedCount: transformed,
-            totalCount: fields.count
-        )
-    }
-}
 
 extension FieldState {
     var displayNameVI: String {

@@ -23,6 +23,7 @@ struct MediaResult: Sendable {
     var evidence: [MetadataField] = []
     var technicalNotes: [String] = []
     var inputFormat: String? = nil
+    var sourceDigest: String? = nil
     var comparisonFields: [MetadataField] { fields + evidence }
     var requiresWarningAcknowledgment: Bool { PracticalMetadataPolicy.needsAcknowledgment(fields: comparisonFields, hasSavings: hasSavings) }
     var hasSavings: Bool { Planner.hasSavings(source: sourceBytes, output: outputBytes) }
@@ -73,22 +74,20 @@ enum ImageEngine {
         return ImageInfo(type: type, properties: props, width: w, height: h)
     }
     static let allowed: [String: Set<String>] = [
-        "{Exif}": ["DateTimeOriginal", "DateTimeDigitized", "OffsetTime", "OffsetTimeOriginal", "OffsetTimeDigitized", "SubsecTime", "SubsecTimeOriginal", "SubsecTimeDigitized", "LensMake", "LensModel", "ExposureTime", "FNumber", "ISOSpeedRatings", "FocalLength"],
-        "{TIFF}": ["Make", "Model", "DateTime", "Artist", "Copyright", "ImageDescription"],
-        "{GPS}": ["Latitude", "LatitudeRef", "Longitude", "LongitudeRef", "Altitude", "AltitudeRef", "TimeStamp", "DateStamp", "GPSVersion"],
-        "{IPTC}": ["ObjectName", "Caption/Abstract", "CopyrightNotice", "Byline", "Keywords", "DateCreated", "TimeCreated"]
+        "{Exif}": ["DateTimeOriginal", "OffsetTimeOriginal", "SubsecTimeOriginal"],
+        "{TIFF}": ["DateTime"],
+        "{GPS}": ["Latitude", "LatitudeRef", "Longitude", "LongitudeRef", "Altitude", "AltitudeRef", "TimeStamp", "DateStamp"]
     ]
     static func snapshot(_ props: [String: Any]) -> [String: MetadataValue] {
         var flat = [String: MetadataValue]()
-        for (group, values) in props {
-            if let dict = values as? [String: Any] {
-                for (key, value) in dict { flat["\(group).\(key)"] = MetadataValue.capture(value) }
-            } else if ["Orientation", "ProfileName", "ColorModel", "Depth"].contains(group) {
-                flat[group] = MetadataValue.capture(values)
+        for (group, keys) in allowed {
+            if let values = props[group] as? [String: Any] {
+                for key in keys { if let value = values[key] { flat["\(group).\(key)"] = MetadataValue.capture(value) } }
             }
         }
-        // Technical and stale offset fields are deliberately omitted, never copied verbatim.
-        for key in flat.keys where key.contains("PixelXDimension") || key.contains("PixelYDimension") || key.contains("Thumbnail") { flat.removeValue(forKey: key) }
+        for key in ["Orientation", "ProfileName", "ColorModel", "Depth"] {
+            if let value = props[key] { flat[key] = MetadataValue.capture(value) }
+        }
         return flat
     }
     static func run(source: URL, dir: URL, preset: Preset, stop: StopFlag, format: ImageOutputFormat = .original) throws -> MediaResult {
@@ -128,7 +127,7 @@ enum ImageEngine {
         let ready = dir.appendingPathComponent("ready.\(ext)")
         try FileManager.default.moveItem(at: partial, to: ready)
         return MediaResult(source: source, output: ready, sourceBytes: bytes, outputBytes: try JobStorage.size(ready), fields: fields,
-            warning: "Only recognized embedded fields are compared. Arbitrary XMP, MakerNotes and unknown auxiliary metadata are unverified; review before saving.", isVideo: false, stats: TechnicalStats(width: info.width, height: info.height, duration: 0, requestedBitrate: nil), evidence: [
+            warning: "Giữ thông tin cơ bản; metadata máy ảnh chuyên sâu không được chép.", isVideo: false, stats: TechnicalStats(width: info.width, height: info.height, duration: 0, requestedBitrate: nil), evidence: [
                 MetadataField(key: "essential.orientation", source: "Hướng xoay gốc", target: "Đã đối chiếu kích thước và orientation", state: .preserved),
                 MetadataField(key: "essential.color", source: "Profile màu gốc", target: "Đã giải mã và đối chiếu profile", state: .preserved)
             ], inputFormat: formatName(info.type))

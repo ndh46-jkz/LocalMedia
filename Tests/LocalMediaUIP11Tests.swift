@@ -67,25 +67,6 @@ final class LocalMediaUIP11Tests: XCTestCase {
         }
     }
 
-    func testMetadataSummaryCountsCorrectly() {
-        let fields = [
-            MetadataField(key: "Exif.DateTimeOriginal", source: "2026:12:28", target: "2026:12:28", state: .preserved),
-            MetadataField(key: "GPS.Latitude", source: "21.0", target: "Absent", state: .unsupported),
-            MetadataField(key: "MakerNotes", source: "Unreadable", target: "Unreadable", state: .unverified),
-            MetadataField(key: "NewKey", source: "Absent", target: "val", state: .missing)
-        ]
-        let summary = MetadataSummary.summarize(fields)
-        XCTAssertEqual(summary.preservedCount, 1)
-        XCTAssertEqual(summary.warningCount, 2)
-        XCTAssertEqual(summary.missingCount, 1)
-        XCTAssertEqual(summary.totalCount, 4)
-        XCTAssertFalse(summary.headlineVI.contains("1/4"))
-        XCTAssertTrue(summary.headlineVI.contains("không phải thước đo"))
-
-        let empty = MetadataSummary.summarize([])
-        XCTAssertEqual(empty.totalCount, 0)
-        XCTAssertTrue(empty.headlineVI.contains("chưa xác minh"))
-    }
 
     func testSelectionPolicyEnforcesMax20Queue() {
         let nineteen = Set((0..<19).map { "id-\($0)" })

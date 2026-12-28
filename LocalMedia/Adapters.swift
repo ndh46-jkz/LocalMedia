@@ -7,6 +7,20 @@ struct PhotoChoice: Identifiable, @unchecked Sendable {
     var id: String { asset.localIdentifier }
     var title: String { "\(asset.mediaType == .video ? "Video" : "Photo") · \(asset.pixelWidth)×\(asset.pixelHeight) · \(asset.creationDate?.formatted() ?? "Unknown date")" }
 }
+/// Issued only after a new Photos resource matches the already validated ready file.
+/// Session-only: never replay deletion after relaunch or an uncertain completion.
+struct VerifiedPhotoCopy: Sendable {
+    let sourceID: String, destinationID: String
+    let sourceDigest: String, outputDigest: String
+    let sourceBytes: Int64, outputBytes: Int64
+    let sourceModified: Date?, destinationModified: Date?
+    var canReplace: Bool { sourceID != destinationID && Planner.hasSavings(source: sourceBytes, output: outputBytes) }
+}
+struct PhotoSaveOutcome: Sendable {
+    let message: String
+    var copy: VerifiedPhotoCopy? = nil
+    var verified: Bool { message.hasPrefix("EXPORTED_VERIFIED") }
+}
 enum PhotosAdapter {
     static func resourceRole(_ type: PHAssetResourceType) -> String {
         if #available(iOS 17.0, *) {
@@ -46,8 +60,6 @@ enum PhotosAdapter {
         if asset.mediaSubtypes.contains(.photoLive) { try reject("P_LIVE", "Live Photo có ảnh/video ghép cặp; chưa hỗ trợ.") }
         if asset.mediaSubtypes.contains(.videoHighFrameRate) { try reject("P_SLOW_MOTION", "Video quay chậm/tốc độ cao cần xử lý timeline riêng.") }
         if asset.mediaSubtypes.contains(.videoCinematic) { try reject("P_CINEMATIC", "Video Điện ảnh có dữ liệu chỉnh tiêu cự chưa được hỗ trợ.") }
-        let benign: PHAssetMediaSubtype = [.photoPanorama, .photoHDR, .photoScreenshot, .videoStreamed, .videoTimelapse]
-        guard PhotoSubtypeCompatibility.unknownBits(asset.mediaSubtypes.rawValue, video: asset.mediaType == .video, knownBenign: benign.rawValue) == 0 else { try reject("P_SUBTYPE_UNKNOWN", "Mục có đặc tính chưa phân loại an toàn; xem mã subtype trong chi tiết kỹ thuật.") }
         guard asset.mediaType == .image || asset.mediaType == .video else { try reject("P_MEDIA_TYPE", "Mục không phải ảnh hoặc video.") }
         let descriptors = resources.map { PhotoResourceFact(role: resourceRole($0.type), isRaw: UTType($0.uniformTypeIdentifier)?.conforms(to: .rawImage) == true) }
         let index = try PhotoResourcePolicy.select(descriptors, video: asset.mediaType == .video, facts: facts)
@@ -69,7 +81,7 @@ enum PhotosAdapter {
             return cancel
         }
     }
-    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String) async throws -> String {
+    static func save(_ result: MediaResult, original: PhotoChoice?, dir: URL, storage: JobStorage, basename: String) async throws -> PhotoSaveOutcome {
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard permission == .authorized || permission == .limited else { throw MediaFailure.invalid("Photos permission denied. Save to local Files instead.") }
         try storage.state(dir, "exporting")
@@ -90,7 +102,7 @@ enum PhotosAdapter {
         guard let id = pending.identifier,
               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else {
             try storage.state(dir, "unverified")
-            return "EXPORTED_UNVERIFIED: Photos reported saved; new asset is not readable with current permission."
+            return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: Đã lưu nhưng chưa truy xuất được bản mới với quyền hiện có.")
         }
         let properties = PhotosPropertyPolicy.verify(source: original.map { PhotosPropertySnapshot($0.asset) }, target: PhotosPropertySnapshot(asset))
         let propertyDetail = properties.messageVI
@@ -102,12 +114,90 @@ enum PhotosAdapter {
             let actual = try JobStorage.hash(copy, stop: StopFlag())
             let propsMatch = properties.essentialsMatch
             try storage.state(dir, expected == actual && propsMatch ? "verified" : "unverified")
-            return expected == actual && propsMatch ? "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại tệp và so khớp SHA-256." : "EXPORTED_UNVERIFIED: \(propertyDetail) Tệp hoặc thuộc tính chưa khớp đầy đủ."
+            guard expected == actual && propsMatch else { return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: \(propertyDetail) Tệp hoặc thuộc tính chưa khớp; giữ bản gốc.") }
+            var outcome = PhotoSaveOutcome(message: "EXPORTED_VERIFIED: \(propertyDetail) Đã đọc lại và xác minh bản nén.")
+            if let original, result.hasSavings {
+                let sourceHash = try await Task.detached { try result.sourceDigest ?? JobStorage.hash(result.source, stop: StopFlag()) }.value
+                outcome.copy = VerifiedPhotoCopy(sourceID: original.id, destinationID: id, sourceDigest: sourceHash, outputDigest: expected,
+                    sourceBytes: result.sourceBytes, outputBytes: result.outputBytes, sourceModified: original.asset.modificationDate, destinationModified: asset.modificationDate)
+            }
+            return outcome
         } catch {
             try storage.state(dir, "unverified")
-            return "EXPORTED_UNVERIFIED: \(propertyDetail) Đã lưu, nhưng chưa đọc lại được tài nguyên cục bộ. Kiểm tra Ảnh trước khi lưu lại."
+            return PhotoSaveOutcome(message: "EXPORTED_UNVERIFIED: \(propertyDetail) Đã lưu nhưng chưa đọc lại được. Giữ bản gốc; kiểm tra Ảnh trước khi lưu lại.")
         }
     }
+    static func verifyReplacement(_ copy: VerifiedPhotoCopy, in job: URL, stop: StopFlag) async throws -> Bool {
+        guard copy.canReplace,
+              let source = PHAsset.fetchAssets(withLocalIdentifiers: [copy.sourceID], options: nil).firstObject,
+              let saved = PHAsset.fetchAssets(withLocalIdentifiers: [copy.destinationID], options: nil).firstObject,
+              source.modificationDate == copy.sourceModified, saved.modificationDate == copy.destinationModified,
+              PhotosPropertyPolicy.verify(source: PhotosPropertySnapshot(source), target: PhotosPropertySnapshot(saved)).essentialsMatch else { return false }
+        for (asset, hash, folder) in [(source, copy.sourceDigest, "original-check"), (saved, copy.outputDigest, "saved-check")] {
+            let dir = job.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let actual = try await Task.detached {
+                let url = try stage(PhotoChoice(asset: asset), dir: dir, stop: stop) // Local only; no implicit iCloud consent.
+                return try JobStorage.hash(url, stop: stop)
+            }.value
+            guard actual == hash else { return false }
+        }
+        return true
+    }
+    static func deleteSources(_ copies: [VerifiedPhotoCopy]) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            var sources = [PHAsset]()
+            for copy in copies {
+                guard let source = PHAsset.fetchAssets(withLocalIdentifiers: [copy.sourceID], options: nil).firstObject,
+                      let destination = PHAsset.fetchAssets(withLocalIdentifiers: [copy.destinationID], options: nil).firstObject,
+                      source.modificationDate == copy.sourceModified, destination.modificationDate == copy.destinationModified else { return }
+                sources.append(source)
+            }
+            PHAssetChangeRequest.deleteAssets(sources as NSArray) // iOS owns confirmation/authorization. Never touch Recently Deleted.
+        }
+        guard PHAsset.fetchAssets(withLocalIdentifiers: copies.map(\.sourceID), options: nil).count == 0,
+              PHAsset.fetchAssets(withLocalIdentifiers: copies.map(\.destinationID), options: nil).count == copies.count else {
+            throw MediaFailure.invalid("Chưa xác nhận thay thế trong Ảnh; không tự thử xóa lại.")
+        }
+    }
+    /// One verify-then-delete boundary, shared by single and batch actions. Injectable I/O
+    /// lets regression tests prove that failures never reach PhotoKit's destructive call.
+    static func replace(_ copies: [VerifiedPhotoCopy], storage: JobStorage, stop: StopFlag = StopFlag(),
+                        willDelete: @Sendable () async -> Void = {},
+                        verify: (@Sendable (VerifiedPhotoCopy, URL) async throws -> Bool)? = nil,
+                        remove: @Sendable ([VerifiedPhotoCopy]) async throws -> Void = { try await deleteSources($0) }) async -> String {
+        let sourceIDs = Set(copies.map(\.sourceID))
+        var eligible = [VerifiedPhotoCopy](), jobs = [URL](), deleteJobs = [URL](), seen = Set<String>()
+        defer { for job in jobs { try? storage.clean(job) } }
+        for copy in copies where copy.canReplace && !sourceIDs.contains(copy.destinationID) && seen.insert(copy.sourceID).inserted {
+            do {
+                let job = try storage.make(); jobs.append(job)
+                try stop.check()
+                let matches: Bool
+                if let verify { matches = try await verify(copy, job) }
+                else { matches = try await verifyReplacement(copy, in: job, stop: stop) }
+                if matches { eligible.append(copy); deleteJobs.append(job) }
+            } catch { /* Any inability to re-read/hash the exact original and saved copy vetoes deletion. */ }
+        }
+        guard !eligible.isEmpty else { return "Đã giữ bản gốc: chưa có bản nén đủ điều kiện và được xác minh lại để thay thế." }
+        do {
+            try stop.check()
+            for job in deleteJobs { try storage.state(job, "deleting") }
+            await willDelete()
+            try stop.check()
+            try await remove(eligible)
+            return "Đã thay thế \(eligible.count) bản gốc. \(copies.count - eligible.count) mục không đủ điều kiện được giữ lại."
+        } catch MediaFailure.cancelled {
+            return "Đã hủy thay thế. Bản nén đã lưu; bản gốc được giữ lại."
+        } catch {
+            let native = error as NSError
+            if native.domain == PHPhotosErrorDomain && [PHPhotosError.Code.userCancelled.rawValue, PHPhotosError.Code.accessUserDenied.rawValue].contains(native.code) {
+                return "Đã lưu bản nén. Yêu cầu xóa bị hủy hoặc từ chối quyền; giữ cả bản gốc và bản nén."
+            }
+            return "Bản nén đã lưu. Chưa xác nhận xóa bản gốc (có thể đã hủy hoặc thiếu quyền). Kiểm tra Ảnh; LocalMedia không tự thử xóa lại."
+        }
+    }
+
 }
 final class PhotoCompletion: @unchecked Sendable {
     var error: Error?

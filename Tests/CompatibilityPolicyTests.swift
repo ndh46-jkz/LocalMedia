@@ -18,19 +18,19 @@ final class CompatibilityPolicyTests: XCTestCase {
     }
     func testIdentifiedMetadataMotionAndTimecodeCanBeOmitted() throws {
         XCTAssertEqual(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.camera.identifier"], facts: facts).role, .timedMetadata)
-        XCTAssertEqual(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.motion"], facts: facts).role, .motionMetadata)
+        XCTAssertEqual(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.motion"], facts: facts).role, .timedMetadata)
         XCTAssertEqual(try TrackPolicy.auxiliary(index: 2, type: "tmcd", codecs: ["tmcd"], identifiers: [], facts: facts).role, .timecode)
-        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.location.ISO6709"], facts: facts).hasLocation)
+        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.location.ISO6709"], facts: facts).preserve)
     }
-    func testUnknownAndContentBearingAuxiliaryRemainBlocked() {
-        for (type, codec, identifiers) in [("meta", "mebx", [String]()), ("meta", "mebx", ["mdta/custom.unknown"]), ("meta", "mebx", ["mdta/com.apple.quicktime.camera.spatial"]), ("sbtl", "tx3g", [String]())] {
-            XCTAssertThrowsError(try TrackPolicy.auxiliary(index: 2, type: type, codecs: [codec], identifiers: identifiers, facts: facts))
-        }
+    func testUnknownMetadataDoesNotVetoEssenceButContentTracksStillBlock() throws {
+        XCTAssertFalse(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: [], facts: facts).preserve)
+        XCTAssertFalse(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/private.unknown"], facts: facts).preserve)
+        XCTAssertThrowsError(try TrackPolicy.auxiliary(index: 2, type: "sbtl", codecs: ["tx3g"], identifiers: [], facts: facts))
     }
     func testBestEffortMetadataDoesNotRequireAcknowledgment() {
         let technical = [MetadataField(key: "{Exif}.MakerNote", source: "opaque", target: "Absent", state: .unsupported), MetadataField(key: "{Exif}.LensModel", source: "lens", target: "Absent", state: .unsupported), MetadataField(key: "{GPS}.Speed", source: "1", target: "Absent", state: .unsupported)]
         XCTAssertFalse(PracticalMetadataPolicy.needsAcknowledgment(fields: technical, hasSavings: true))
-        XCTAssertTrue(PracticalMetadataPolicy.needsAcknowledgment(fields: technical, hasSavings: false))
+        XCTAssertFalse(PracticalMetadataPolicy.needsAcknowledgment(fields: technical, hasSavings: false))
         for key in ["{Exif}.DateTimeOriginal", "{Exif}.OffsetTimeOriginal", "{GPS}.Latitude", "Orientation", "essential.color", "timed.location"] {
             XCTAssertTrue(PracticalMetadataPolicy.needsAcknowledgment(fields: technical + [MetadataField(key: key, source: "known", target: "Absent", state: .unsupported)], hasSavings: true), key)
         }

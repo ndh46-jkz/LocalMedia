@@ -29,6 +29,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     @Published var cloudChoice: PhotoChoice?
     @Published var downloadWiFiOnly = true
     @Published var downloadProgress: Double?
+    @Published var replacementCopies: [VerifiedPhotoCopy] = []
 
     let storage: JobStorage
     var dir: URL?
@@ -98,6 +99,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
     }
 
     func cancel() {
+        guard phase != .saving else { stage = "Đang chờ Ảnh hoàn tất; có thể hủy trong hộp thoại iOS."; return }
         stop.cancel()
         stage = "Đang dừng an toàn…"
     }
@@ -346,7 +348,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
 
                     try storage.state(dir, "encoding")
                     let before = try JobStorage.hash(source, stop: flag)
-                    let output: MediaResult
+                    var output: MediaResult
                     if isImage {
                         output = try ImageEngine.run(source: source, dir: dir, preset: chosenPreset, stop: flag, format: imageFormat)
                     } else {
@@ -355,6 +357,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     guard try JobStorage.hash(source, stop: flag) == before else {
                         throw MediaFailure.invalid("Source immutability validation failed")
                     }
+                    output.sourceDigest = before
                     try storage.state(dir, "ready")
                     return (output, planSummary, planText)
                 }.value
@@ -458,7 +461,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                 let encoded = try await Task.detached {
                     try storage.state(dir, "encoding")
                     let before = try JobStorage.hash(source, stop: flag)
-                    let result: MediaResult
+                    var result: MediaResult
                     if CGImageSourceCreateWithURL(source as CFURL, nil) != nil {
                         result = try ImageEngine.run(source: source, dir: dir, preset: preset, stop: flag, format: imageFormat)
                     } else {
@@ -469,6 +472,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     guard try JobStorage.hash(source, stop: flag) == before else {
                         throw MediaFailure.invalid("Source immutability validation failed")
                     }
+                    result.sourceDigest = before
                     try storage.state(dir, "ready")
                     return result
                 }.value
@@ -496,35 +500,62 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
         }
     }
 
-    func savePhotos() {
-        guard !busy, !exportAttempted, let result, let dir,
+    private func showDeletionProgress() {
+        guard UIApplication.shared.applicationState == .active else { stop.cancel(); return }
+        phase = .saving; stage = "Đang chờ iOS xác nhận xóa bản gốc…"
+    }
+    func replaceSavedCopies() {
+        guard !busy, !replacementCopies.isEmpty else { return }
+        let copies = replacementCopies
+        replacementCopies = [] // Consume consent once, even if native completion becomes uncertain.
+        busy = true; phase = .inspecting; stage = "Đang xác minh lại các bản đã lưu…"
+        stop = StopFlag(); let flag = stop
+        Task {
+            lastSavedMessage = await PhotosAdapter.replace(copies, storage: storage, stop: flag, willDelete: { [weak self] in
+                await self?.showDeletionProgress()
+            })
+            idle(); phase = .savedVerified
+        }
+    }
+    func savePhotos(replacing: Bool = false) {
+        guard !busy, !exportAttempted, let result, result.hasSavings, let dir,
+              !replacing || choice != nil,
               warningAcknowledged || !result.requiresWarningAcknowledgment else { return }
-        busy = true
-        exportAttempted = true
-        phase = .saving
-        friendlyError = nil
-        stage = "Finishing save…"
+        busy = true; exportAttempted = true; phase = .saving; friendlyError = nil
+        stage = "Đang lưu bản nén vào Ảnh…"
         Task {
             do {
-                stage = try await PhotosAdapter.save(result, original: choice, dir: dir, storage: storage, basename: sourceBase)
-                photosSaveSummary = stage.replacingOccurrences(of: "EXPORTED_VERIFIED: ", with: "").replacingOccurrences(of: "EXPORTED_UNVERIFIED: ", with: "")
+                let outcome = try await PhotosAdapter.save(result, original: choice, dir: dir, storage: storage, basename: sourceBase)
+                stage = outcome.message; photosSaveSummary = outcome.message
+                if outcome.verified {
+                    if replacing, let copy = outcome.copy {
+                        replacementCopies.removeAll { $0.sourceID == copy.sourceID }
+                        phase = .inspecting; stage = "Đang xác minh lại trước khi thay thế…"
+                        stop = StopFlag(); let flag = stop
+                        lastSavedMessage = await PhotosAdapter.replace([copy], storage: storage, stop: flag, willDelete: { [weak self] in
+                            await self?.showDeletionProgress()
+                        })
+                    } else {
+                        lastSavedMessage = "Đã lưu và xác minh bản sao trong Ảnh."
+                        if let copy = outcome.copy {
+                            replacementCopies.removeAll { $0.sourceID == copy.sourceID }
+                            if replacementCopies.count < SelectionPolicy.maxQueueCount { replacementCopies.append(copy) }
+                        }
+                    }
+                    idle(); phase = .savedVerified; release()
+                } else {
+                    idle(); phase = .savedUnverified
+                    friendlyError = ErrorPresenter.map(stage)
+                }
             } catch {
-                stage = "EXPORT_UNKNOWN/FAILED: check Photos before retrying; commit may be uncertain."
-            }
-            idle()
-            if stage.hasPrefix("EXPORTED_VERIFIED") {
-                lastSavedMessage = stage.replacingOccurrences(of: "EXPORTED_VERIFIED: ", with: "Đã lưu bản sao vào Ảnh. ")
-                phase = .savedVerified
-                release()
-            } else {
-                friendlyError = ErrorPresenter.map(stage)
-                phase = .savedUnverified
+                stage = "EXPORT_UNKNOWN/FAILED: Chưa xác nhận lưu thành công. Không xóa bản gốc; kiểm tra Ảnh trước khi thử lại."
+                friendlyError = ErrorPresenter.map(stage); phase = .savedUnverified; idle()
             }
         }
     }
 
     func saveFiles(_ folder: URL) {
-        guard !busy, !exportAttempted, let result, let dir,
+        guard !busy, !exportAttempted, let result, result.hasSavings, let dir,
               warningAcknowledged || !result.requiresWarningAcknowledgment else { return }
         let lease = ScopedURLLease(folder)
         busy = true

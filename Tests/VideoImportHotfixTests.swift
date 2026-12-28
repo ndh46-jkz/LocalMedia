@@ -9,13 +9,6 @@ import VideoToolbox
 @testable import LocalMedia
 
 final class VideoImportHotfixTests: XCTestCase {
-    func testScreenRecordingBitIsVideoOnlyAndOtherUnknownBitsStillFail() {
-        let known = PHAssetMediaSubtype.videoTimelapse.rawValue
-        XCTAssertEqual(PhotoSubtypeCompatibility.unknownBits(524288, video: true, knownBenign: known), 0)
-        XCTAssertEqual(PhotoSubtypeCompatibility.unknownBits(524288 | known, video: true, knownBenign: known), 0)
-        XCTAssertNotEqual(PhotoSubtypeCompatibility.unknownBits(524288, video: false, knownBenign: known), 0)
-        XCTAssertNotEqual(PhotoSubtypeCompatibility.unknownBits(524288 | (1 << 30), video: true, knownBenign: known), 0)
-    }
     func testTrackLoadFailurePreservesCodesWithoutPrivateUserInfo() async {
         let underlying = NSError(domain: "NSOSStatusErrorDomain", code: -12780, userInfo: [NSLocalizedDescriptionKey: "/private/personal-video.mov GPS=secret"])
         let error = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [NSUnderlyingErrorKey: underlying, NSURLErrorKey: URL(fileURLWithPath: "/private/personal-video.mov")])
@@ -46,7 +39,6 @@ final class VideoImportHotfixTests: XCTestCase {
             let roles = [PhotoResourceFact(role: "video", isRaw: false)]
             let facts = StructureDiagnostic(resources: ["video"], selectedResource: "video", assetSubtypeBits: 524288)
             XCTAssertEqual(try PhotoResourcePolicy.select(roles, video: true, facts: facts), 0)
-            XCTAssertEqual(PhotoSubtypeCompatibility.unknownBits(524288, video: true, knownBenign: 0), 0)
             let staged = try await Task.detached {
                 try PhotoResourceCopy.stage(in: job, expectedVideo: true, stop: flag, facts: facts) { receive, complete in
                     DispatchQueue.global().async {
