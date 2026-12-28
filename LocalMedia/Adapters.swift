@@ -42,7 +42,7 @@ enum PhotosAdapter {
         if asset.mediaSubtypes.contains(.photoLive) { try reject("P_LIVE", "Live Photo có ảnh/video ghép cặp; chưa hỗ trợ.") }
         if asset.mediaSubtypes.contains(.videoHighFrameRate) { try reject("P_SLOW_MOTION", "Video quay chậm/tốc độ cao cần xử lý timeline riêng.") }
         if asset.mediaSubtypes.contains(.videoCinematic) { try reject("P_CINEMATIC", "Video Điện ảnh có dữ liệu chỉnh tiêu cự chưa được hỗ trợ.") }
-        let benign: PHAssetMediaSubtype = [.photoPanorama, .photoHDR, .photoScreenshot, .videoStreamed, .videoScreenRecording, .videoTimelapse]
+        let benign: PHAssetMediaSubtype = [.photoPanorama, .photoHDR, .photoScreenshot, .videoStreamed, .videoTimelapse]
         guard asset.mediaSubtypes.rawValue & ~benign.rawValue == 0 else { try reject("P_SUBTYPE_UNKNOWN", "Mục có đặc tính chưa phân loại an toàn; xem mã subtype trong chi tiết kỹ thuật.") }
         guard asset.mediaType == .image || asset.mediaType == .video else { try reject("P_MEDIA_TYPE", "Mục không phải ảnh hoặc video.") }
         let descriptors = resources.map { PhotoResourceFact(role: resourceRole($0.type), isRaw: UTType($0.uniformTypeIdentifier)?.conforms(to: .rawImage) == true) }

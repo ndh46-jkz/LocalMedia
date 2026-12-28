@@ -9,7 +9,8 @@ resources/tracks and all-metadata warning acknowledgment; other safety invariant
 ## Root causes confirmed in code, versus device facts
 
 - `PhotosAdapter.stage`: the conjunctive guard `mediaSubtypes.isEmpty && resources.count == 1`
-  rejects screen-recording subtype flags and any multiple-resource asset even when
+  rejects every nonempty subtype (including benign screenshot/panorama/streamed flags)
+  and any multiple-resource asset even when
   a safe primary/current representation is identifiable. Its single error also
   conflated Live, RAW, edits, burst and slow-motion. Confirmed policy defect; no
   original device resource manifests were supplied to identify each observed clip.
@@ -33,7 +34,7 @@ resources/tracks and all-metadata warning acknowledgment; other safety invariant
 ## Compatibility policy
 
 PhotoKit: inspect subtype roles, reject Live/burst/slow-motion/Cinematic/unknown
-semantics explicitly. Screen-recording/screenshot flags are not a rejection. Select
+semantics explicitly. Screen recordings are evaluated by actual resources/tracks, not by a guessed screen-recording subtype (none exists in the target SDK); screenshot flags alone are not a rejection. Select
 one current full-size rendering when available; a resource with adjustments but no
 current full rendering is rejected, never silently replaced by an unedited original.
 Known supplementary resources can coexist. RAW/paired media/extra audio/ambiguous or

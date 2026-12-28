@@ -475,6 +475,8 @@ private struct PhotoGridCell: View {
             }
             .onDisappear {
                 if let thumbnailTicket { library.cancelThumbnail(ticket: thumbnailTicket) }
+                thumbnailTicket = nil
+                thumbnail = nil
             }
         }
         .aspectRatio(1, contentMode: .fit)
