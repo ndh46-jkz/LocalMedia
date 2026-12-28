@@ -39,7 +39,7 @@ struct EssentialSummary: Identifiable, Sendable {
 enum PracticalMetadataPolicy {
     static func essential(_ field: MetadataField) -> Bool { EssentialKind.allCases.contains { $0.contains(field.key) } }
     static func needsAcknowledgment(fields: [MetadataField], hasSavings: Bool) -> Bool {
-        !hasSavings || fields.contains { essential($0) && ($0.state == .unsupported || $0.state == .unverified) }
+        fields.contains { essential($0) && ($0.state == .unsupported || $0.state == .unverified) }
     }
     static func summary(_ kind: EssentialKind, fields: [MetadataField]) -> EssentialSummary {
         let matching = fields.filter { kind.contains($0.key) }

@@ -50,14 +50,15 @@ final class JobStorage: @unchecked Sendable {
         try FileManager.default.removeItem(at: dir)
     }
     func recover() -> String? {
-        var interrupted = 0, uncertain = 0
+        var interrupted = 0, uncertain = 0, deletionUncertain = 0
         for dir in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
             guard let j = journal(dir) else { continue }
             if j.state == "exporting" { uncertain += 1 }
+            if j.state == "deleting" { deletionUncertain += 1 }
             interrupted += 1
             try? clean(dir)
         }
-        return interrupted == 0 ? nil : "Recovered \(interrupted) interrupted job(s). \(uncertain) save(s) may have committed: check the destination before retrying. Nothing is automatically re-exported."
+        return interrupted == 0 ? nil : "Recovered \(interrupted) interrupted job(s). \(uncertain) save(s) may have committed: check the destination before retrying. \(deletionUncertain) replacement operation(s) may have committed. No save or deletion is automatically replayed."
     }
     static func size(_ url: URL) throws -> Int64 {
         let v = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])

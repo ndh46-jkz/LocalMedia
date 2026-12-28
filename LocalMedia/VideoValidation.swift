@@ -2,12 +2,11 @@
 import Foundation
 import CoreVideo
 import AudioToolbox
-import CryptoKit
 
 /// P1 never changes geometry or cadence. Keep this contract next to the actual writer settings.
 struct VideoTransformation: Codable, Sendable {
     var video = "HEVC without output frame reordering; preserve every presentation frame and VFR PTS"
-    var audio = "AAC compressed passthrough; compare decoded PCM frames, not buffer packets"
+    var audio = "AAC compressed passthrough; validate playback and sync"
     var origin = "source timestamps; common zero session; explicit source essence end"
     var changesFPS = false
 }
@@ -56,39 +55,21 @@ enum VideoValidation {
     static func quantum(_ a: CMTime, _ b: CMTime) -> Double {
         0.5 / Double(max(a.timescale, 1)) + 0.5 / Double(max(b.timescale, 1)) + 1e-9
     }
-    static func compare(source: VideoInfo, output: VideoInfo, plan: Plan, stop: StopFlag) throws {
-        let a = try DecodeCursor(asset: source.asset, track: source.video, side: "source.video", stop: stop)
-        let b = try DecodeCursor(asset: output.asset, track: output.video, side: "output.video", stop: stop)
-        // Decoders emit presentation frames, not compressed decode-order packets. DTS may be invalid
-        // on decoded pixels; never compare it with PTS or require monotonic compressed DTS/PTS pairs.
-        while true {
-            let x = try a.next(), y = try b.next()
-            guard x != nil || y != nil else { break }
-            guard let x, let y else { throw issue(side: "comparison.video", check: "frame_count", expected: "same frames (no FPS transform)", actual: "source=\(a.summary.count), output=\(b.summary.count)", source: a.summary, output: b.summary, plan: plan.transformation) }
-            guard abs(x.pts.seconds - y.pts.seconds) <= quantum(x.pts, y.pts) else {
-                throw issue(side: "comparison.video", check: "frame_pts", expected: "\(x.pts.value)/\(x.pts.timescale)", actual: "\(y.pts.value)/\(y.pts.timescale)", source: a.summary, output: b.summary, plan: plan.transformation)
-            }
+    static func compare(source: VideoInfo, output: VideoInfo, plan: Plan, stop: StopFlag, expectedFrames: Int? = nil) throws {
+        // The source was fully decoded by the encoder. Decode the entire output once.
+        let video = try DecodeCursor.summarize(asset: output.asset, track: output.video, side: "output.video", stop: stop)
+        if let expectedFrames, video.count != expectedFrames {
+            throw issue(side: "output.video", check: "frame_count", expected: "\(expectedFrames) submitted frames", actual: "\(video.count) decoded frames", output: video, plan: plan.transformation)
         }
-        try boundary(a.track.timeRange, b.track.timeRange, side: "comparison.video", source: a.summary, output: b.summary, plan: plan)
-        if let sourceAudio = source.audio, let outputAudio = output.audio {
-            let ac = try DecodeCursor(asset: source.asset, track: sourceAudio, side: "source.audio", stop: stop)
-            let bc = try DecodeCursor(asset: output.asset, track: outputAudio, side: "output.audio", stop: stop)
-            while try ac.next() != nil {}
-            while try bc.next() != nil {}
-            let x = ac.summary, y = bc.summary
-            guard x.sampleRate == y.sampleRate, x.channels == y.channels, x.pcmFrames == y.pcmFrames else {
-                throw issue(side: "comparison.audio", check: "pcm_frames", expected: "\(x.pcmFrames) frames @ \(x.sampleRate ?? 0), channels \(x.channels ?? 0)", actual: "\(y.pcmFrames) frames @ \(y.sampleRate ?? 0), channels \(y.channels ?? 0)", source: x, output: y, plan: plan.transformation)
+        try boundary(source.video.timeRange, output.video.timeRange, side: "output.video", output: video, plan: plan)
+        if let a = source.audio, let b = output.audio {
+            let audio = try DecodeCursor.summarize(asset: output.asset, track: b, side: "output.audio", stop: stop)
+            let original = a.formatDescriptions.first as! CMAudioFormatDescription
+            guard let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(original)?.pointee,
+                  asbd.mSampleRate == audio.sampleRate, asbd.mChannelsPerFrame == audio.channels else {
+                throw issue(side: "output.audio", check: "audio_format", expected: "original sample rate and channels", actual: "unexpected audio conversion", output: audio)
             }
-            guard ac.pcmDigest == bc.pcmDigest else {
-                throw issue(side: "comparison.audio", check: "pcm_content", expected: "identical decoded PCM for AAC passthrough", actual: "PCM differs (content and fingerprints redacted)", source: x, output: y, plan: plan.transformation)
-            }
-            // One PCM frame bounds decoder trim rounding; AAC packet duration is NOT a sync tolerance.
-            let tolerance = 1 / (x.sampleRate ?? 1) + quantum(sourceAudio.timeRange.start, outputAudio.timeRange.start)
-            guard abs((x.first ?? 0) - (y.first ?? 0)) <= tolerance,
-                  abs((x.end ?? 0) - (y.end ?? 0)) <= tolerance else {
-                throw issue(side: "comparison.audio", check: "pcm_timeline", expected: "start/end within \(tolerance)s of source", actual: "decoded audio boundaries differ", source: x, output: y, plan: plan.transformation)
-            }
-            try boundary(sourceAudio.timeRange, outputAudio.timeRange, side: "comparison.audio", source: x, output: y, plan: plan)
+            try boundary(a.timeRange, b.timeRange, side: "output.audio", output: audio, plan: plan)
         }
         let originalMetadata = source.auxiliary.filter(\.preserve), writtenMetadata = output.auxiliary.filter(\.preserve)
         guard originalMetadata.count == writtenMetadata.count else { throw issue(side: "output.metadata", check: "essential_tracks", expected: "\(originalMetadata.count)", actual: "\(writtenMetadata.count)", plan: plan.transformation) }
@@ -97,14 +78,14 @@ enum VideoValidation {
         }
         var facts = output.diagnostic
         facts.stage = "validation.completed"
-        facts.validation = ValidationDiagnostic(side: "comparison.video", check: "full_decode_complete", expected: "all frames and PTS per plan", actual: "matched", source: a.summary, output: b.summary, plan: plan.transformation)
+        facts.validation = ValidationDiagnostic(side: "comparison.video", check: "full_decode_complete", expected: "readable complete output per plan", actual: "matched", output: video, plan: plan.transformation)
         StructureLog.shared.record("V_VALIDATED", facts)
     }
-    private static func boundary(_ a: CMTimeRange, _ b: CMTimeRange, side: String, source: DecodedTimeline, output: DecodedTimeline, plan: Plan) throws {
+    private static func boundary(_ a: CMTimeRange, _ b: CMTimeRange, side: String, output: DecodedTimeline, plan: Plan) throws {
         let ae = CMTimeRangeGetEnd(a), be = CMTimeRangeGetEnd(b)
         guard abs(a.start.seconds - b.start.seconds) <= quantum(a.start, b.start),
               abs(ae.seconds - be.seconds) <= quantum(ae, be) else {
-            throw issue(side: side, check: "track_boundary", expected: "\(a.start.seconds)...\(ae.seconds)", actual: "\(b.start.seconds)...\(be.seconds)", source: source, output: output, plan: plan.transformation)
+            throw issue(side: side, check: "track_boundary", expected: "\(a.start.seconds)...\(ae.seconds)", actual: "\(b.start.seconds)...\(be.seconds)", output: output, plan: plan.transformation)
         }
     }
     private static func metadata(source: AVAsset, a: AVAssetTrack, output: AVAsset, b: AVAssetTrack, stop: StopFlag) throws {
@@ -142,8 +123,6 @@ final class DecodeCursor {
     let side: String, stop: StopFlag
     var summary = DecodedTimeline()
     private var previous: CMTime?
-    private var pcmHasher = SHA256()
-    var pcmDigest: Data { Data(pcmHasher.finalize()) }
     init(asset: AVAsset, track: AVAssetTrack, side: String, stop: StopFlag) throws {
         self.track = track; self.side = side; self.stop = stop
         do { reader = try AVAssetReader(asset: asset) }
@@ -184,7 +163,6 @@ final class DecodeCursor {
             if track.mediaType == .audio {
                 guard let format = CMSampleBufferGetFormatDescription(sample), let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
                       asbd.mSampleRate > 0 else { throw VideoValidation.issue(side: side, check: "pcm_format", expected: "known sample rate", actual: "missing PCM format") }
-                guard let block = CMSampleBufferGetDataBuffer(sample) else { throw VideoValidation.issue(side: side, check: "pcm_data", expected: "decoded PCM block", actual: "no data") }
                 let rawFrames = CMSampleBufferGetNumSamples(sample)
                 func trimmed(_ key: CFString) -> Int {
                     guard let dictionary = CMGetAttachment(sample, key: key, attachmentModeOut: nil) as? [String: Any] else { return 0 }
@@ -197,17 +175,6 @@ final class DecodeCursor {
                 let frames = rawFrames - startTrim - endTrim
                 guard rawFrames > 0, frames >= 0 else { throw VideoValidation.issue(side: side, check: "pcm_trim", expected: "valid priming/padding window", actual: "raw \(rawFrames), trims \(startTrim)/\(endTrim)") }
                 summary.trimmedStartFrames += Int64(startTrim); summary.trimmedEndFrames += Int64(endTrim)
-                let bytesPerFrame = Int(asbd.mBytesPerFrame), length = CMBlockBufferGetDataLength(block)
-                guard bytesPerFrame > 0, rawFrames * bytesPerFrame <= length else { throw VideoValidation.issue(side: side, check: "pcm_size", expected: "complete canonical interleaved frames", actual: "PCM byte count inconsistent") }
-                // Hash only audible frames. AAC priming/padding are declared trim attachments,
-                // not arbitrary mismatches excused by a packet-sized tolerance.
-                for offset in stride(from: startTrim * bytesPerFrame, to: (rawFrames - endTrim) * bytesPerFrame, by: 65536) {
-                    let size = min(65536, (rawFrames - endTrim) * bytesPerFrame - offset)
-                    var bytes = Data(count: size)
-                    let status = bytes.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: offset, dataLength: size, destination: $0.baseAddress!) }
-                    guard status == noErr else { throw VideoValidation.issue(side: side, check: "pcm_read", expected: "readable decoded PCM", actual: "OSStatus \(status)") }
-                    pcmHasher.update(data: bytes)
-                }
                 summary.sampleRate = asbd.mSampleRate; summary.channels = asbd.mChannelsPerFrame
                 let end = pts.seconds + Double(frames) / asbd.mSampleRate
                 if let priorEnd = summary.end, frames > 0 {

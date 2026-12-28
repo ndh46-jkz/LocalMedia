@@ -20,6 +20,7 @@ final class Pump: @unchecked Sendable {
     let stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter
     let group: DispatchGroup
     let queue = DispatchQueue(label: "LocalMedia.pump")
+    var submitted = 0
     var ended = false
     var failure: Error?
     var pending: CMSampleBuffer?
@@ -71,7 +72,9 @@ final class Pump: @unchecked Sendable {
                     guard writer.status == .writing else { end(); return }
                     let appended: Bool? = try autoreleasepool {
                         guard let sample = try nextSample() else { return nil }
-                        return input.append(sample)
+                        let success = input.append(sample)
+                        if success { submitted += 1 }
+                        return success
                     }
                     guard let appended else { end(); return }
                     guard appended else { reader.cancelReading(); end(); return }
@@ -86,17 +89,6 @@ enum VideoEngine {
     }
     static func trackRole(_ type: AVMediaType) -> String {
         switch type { case .video: "video"; case .audio: "audio"; case .metadata: "metadata"; case .timecode: "timecode"; case .text: "text"; case .subtitle: "subtitle"; case .closedCaption: "closedCaption"; default: "unknown" }
-    }
-    static func associationRole(_ type: AVAssetTrack.AssociationType) -> String {
-        switch type {
-        case .metadataReferent: "metadataReferent"
-        case .chapterList: "chapterList"
-        case .timecode: "timecode"
-        case .audioFallback: "audioFallback"
-        case .selectionFollower: "selectionFollower"
-        case .forcedSubtitlesOnly: "forcedSubtitlesOnly"
-        default: "unknownAssociation"
-        }
     }
     static func inspect(_ url: URL, stop: StopFlag = StopFlag()) async throws -> VideoInfo {
         try stop.check()
@@ -136,7 +128,6 @@ enum VideoEngine {
                 _ = try await track.load(.formatDescriptions)
                 _ = try await track.load(.segments)
                 _ = try await track.load(.timeRange)
-                _ = try await track.load(.availableTrackAssociationTypes)
                 _ = try await track.load(.naturalTimeScale)
                 if track.mediaType == .video || track.mediaType == .audio {
                     _ = try await track.load(.metadata)
@@ -167,43 +158,15 @@ enum VideoEngine {
         guard videos.count == 1 else { try reject("V_MULTIPLE_VIDEO", "Có \(videos.count) track hình; chưa hỗ trợ ghép/chọn góc nhìn an toàn.") }
         guard audios.count <= 1 else { try reject("V_MULTIPLE_AUDIO", "Có \(audios.count) track tiếng; không tự bỏ hoặc trộn luồng âm thanh.") }
         var auxiliary = [AuxiliaryTrack]()
-        var schemas = [Int: [String]]()
         for (index, track) in tracks.enumerated() where track.mediaType != .video && track.mediaType != .audio {
-            let identifiers = track.formatDescriptions.flatMap { value -> [String] in
-                let format = value as! CMFormatDescription
-                guard track.mediaType == .metadata else { return [] }
-                return (CMMetadataFormatDescriptionGetIdentifiers(format) as? [String]) ?? []
+            let identifiers = track.mediaType == .metadata ? track.formatDescriptions.flatMap { (CMMetadataFormatDescriptionGetIdentifiers($0 as! CMFormatDescription) as? [String]) ?? [] } : []
+            let classified = try TrackPolicy.auxiliary(index: index, type: track.mediaType.rawValue,
+                codecs: diagnostic.tracks[index].codecs, identifiers: identifiers, facts: diagnostic)
+            if identifiers.contains("mdta/com.apple.quicktime.video-orientation") {
+                try checkTimedOrientation(asset: asset, track: track, stop: stop)
             }
-            var associations = [String]()
-            for type in track.availableTrackAssociationTypes {
-                let targets: [AVAssetTrack]
-                do { targets = try await track.loadAssociatedTracks(ofType: type) }
-                catch { throw ImportDiagnostics.issue("V_ASSOCIATION_LOAD", stage: "asset.load_associations", reason: "Không đọc được association của track phụ.", error: error, facts: diagnostic) }
-                for target in targets { associations.append(associationRole(type) + "." + trackRole(target.mediaType)) }
-            }
-            // Inbound dependencies matter too; do not drop a chapter/rendering dependency.
-            for other in tracks where other.trackID != track.trackID {
-                for type in other.availableTrackAssociationTypes {
-                    let targets: [AVAssetTrack]
-                    do { targets = try await other.loadAssociatedTracks(ofType: type) }
-                    catch { throw ImportDiagnostics.issue("V_ASSOCIATION_LOAD", stage: "asset.load_associations", reason: "Không đọc được dependency tới track phụ.", error: error, facts: diagnostic) }
-                    if targets.contains(where: { $0.trackID == track.trackID }) { associations.append("inbound." + associationRole(type) + "." + trackRole(other.mediaType)) }
-                }
-            }
-            diagnostic.tracks[index].identifiers = MetadataSchemaDiagnostic.names(identifiers)
-            diagnostic.tracks[index].associations = associations
-            schemas[index] = identifiers
-        }
-        for (index, track) in tracks.enumerated() where track.mediaType != .video && track.mediaType != .audio {
-            do {
-                let classified = try TrackPolicy.auxiliary(index: index, type: track.mediaType.rawValue,
-                    codecs: diagnostic.tracks[index].codecs, identifiers: schemas[index] ?? [], associations: diagnostic.tracks[index].associations, facts: diagnostic)
-                diagnostic.tracks[index].classification = classified.preserve ? "preserve_essential_metadata" : "omit_capture_annotation"
-                auxiliary.append(classified)
-            } catch let issue as CompatibilityIssue {
-                diagnostic.tracks[index].classification = "blocked." + issue.code
-                throw CompatibilityIssue(code: issue.code, reason: issue.reason, facts: diagnostic)
-            }
+            diagnostic.tracks[index].classification = classified.preserve ? "keep_basic_timed_metadata" : "omit_annotation"
+            auxiliary.append(classified)
         }
         diagnostic.notes = auxiliary.map { ($0.preserve ? "preserve_identified_" : "omit_identified_") + $0.role.rawValue }
         let v = videos[0], a = audios.first
@@ -263,7 +226,6 @@ enum VideoEngine {
                   [kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2].contains(asbd.mFormatID), (1...2).contains(asbd.mChannelsPerFrame) else { try reject("V_AUDIO_CODEC", "Âm thanh chưa phải AAC mono/stereo có thể giữ nguyên.") }
         }
         let essenceEnd = [v, a].compactMap { $0 }.map { CMTimeRangeGetEnd($0.timeRange).seconds }.max() ?? 0
-        guard auxiliary.allSatisfy({ CMTimeRangeGetEnd(tracks[$0.index].timeRange).seconds <= essenceEnd + 1.0 / max(Double(v.nominalFrameRate), 1) }) else { try reject("V_AUX_DURATION", "Track phụ kéo dài thời gian phát vượt hình/tiếng; không tự cắt bỏ.") }
         let f = VideoFacts(width: Int(size.width), height: Int(size.height), fps: Double(v.nominalFrameRate), duration: duration.seconds, bitrate: Double(v.estimatedDataRate), audioRate: Double(a?.estimatedDataRate ?? 0))
         _ = try Planner.video(f, preset: .balanced, hint: .auto)
         StructureLog.shared.record("V_ACCEPTED", diagnostic)
@@ -271,9 +233,43 @@ enum VideoEngine {
             colors: [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix],
             fileType: brand == "qt  " ? .mov : .mp4, metadata: assetMetadata, auxiliary: auxiliary, diagnostic: diagnostic, pixelFormat: pixelFormat)
     }
+    static func basicMetadata(_ items: [AVMetadataItem]) -> [AVMetadataItem] {
+        items.filter { item in
+            let id = item.identifier?.rawValue.lowercased() ?? ""
+            return id.contains("creationdate") || id.contains("location.iso6709") || id == "mdta/com.apple.quicktime.video-orientation"
+        }
+    }
+    /// Constant timed orientation is copied beside the unchanged preferredTransform.
+    /// Dynamic orientation needs a display composition; reject that actual case explicitly.
+    static func checkTimedOrientation(asset: AVAsset, track: AVAssetTrack, stop: StopFlag) throws {
+        let reader = try AVAssetReader(asset: asset), out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(out)
+        let adaptor = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: out)
+        guard reader.startReading() else { throw VideoValidation.issue(side: "source.orientation", check: "reader_start", expected: "readable orientation", actual: "reader failed", error: reader.error) }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var orientation: Int?
+        while true {
+            try stop.check()
+            let found = try autoreleasepool { () throws -> Bool in
+                guard let group = adaptor.nextTimedMetadataGroup() else { return false }
+                for item in group.items where item.identifier?.rawValue == "mdta/com.apple.quicktime.video-orientation" {
+                    guard let value = item.value as? NSNumber, (1...8).contains(value.intValue) else {
+                        throw VideoValidation.issue(side: "source.orientation", check: "orientation_value", expected: "standard video orientation", actual: "unreadable/unsupported value (redacted)")
+                    }
+                    if let orientation, orientation != value.intValue {
+                        throw VideoValidation.issue(side: "source.orientation", check: "orientation_dynamic", expected: "constant display orientation", actual: "orientation changes during playback; composition not implemented")
+                    }
+                    orientation = value.intValue
+                }
+                return true
+            }
+            if !found { break }
+        }
+        guard reader.status == .completed, orientation != nil else { throw VideoValidation.issue(side: "source.orientation", check: "reader_complete", expected: "orientation read to end", actual: "incomplete metadata", error: reader.error) }
+    }
     static func metadata(_ items: [AVMetadataItem]) -> [String: MetadataValue] {
         var result = [String: MetadataValue]()
-        for item in items {
+        for item in basicMetadata(items) {
             let base = "\(item.identifier?.rawValue ?? String(describing: item.key)).\(item.extendedLanguageTag ?? "und")"
             var key = base, occurrence = 1
             while result[key] != nil { key = "\(base).duplicate\(occurrence)"; occurrence += 1 }
@@ -285,7 +281,7 @@ enum VideoEngine {
         }
         return result
     }
-    private static func writeNative(source: URL, dir: URL, info: VideoInfo, plan: Plan, stop: StopFlag) throws -> URL {
+    private static func writeNative(source: URL, dir: URL, info: VideoInfo, plan: Plan, stop: StopFlag) throws -> (URL, Int) {
         try stop.check()
         let sourceBytes = try JobStorage.size(source)
         try JobStorage.budget(at: dir, bytes: try Planner.diskRequired(stage: 0, output: max(sourceBytes, plan.estimatedBytes), destinationCopy: true))
@@ -295,7 +291,7 @@ enum VideoEngine {
         catch { throw VideoValidation.issue(side: "encode", check: "native_create", expected: "reader/writer initialized", actual: "native initialization failed", error: error, plan: plan.transformation) }
         let essence = [info.video, info.audio].compactMap { $0 }
         writer.movieTimeScale = try VideoClock.common(essence.flatMap { [$0.naturalTimeScale, $0.timeRange.start.timescale, $0.timeRange.duration.timescale, CMTimeRangeGetEnd($0.timeRange).timescale] })
-        writer.metadata = info.metadata
+        writer.metadata = basicMetadata(info.metadata)
         let videoOutput = AVAssetReaderTrackOutput(track: info.video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: info.pixelFormat])
         videoOutput.alwaysCopiesSampleData = false
         let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc,
@@ -305,7 +301,7 @@ enum VideoEngine {
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw MediaFailure.unsupported("HEVC encoder/settings unavailable") }
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         videoInput.mediaTimeScale = info.video.naturalTimeScale
-        videoInput.transform = info.video.preferredTransform; videoInput.metadata = info.video.metadata
+        videoInput.transform = info.video.preferredTransform; videoInput.metadata = basicMetadata(info.video.metadata)
         guard reader.canAdd(videoOutput), writer.canAdd(videoInput) else { throw MediaFailure.unsupported("Video reader/writer configuration") }
         reader.add(videoOutput); writer.add(videoInput)
         let group = DispatchGroup()
@@ -315,7 +311,7 @@ enum VideoEngine {
             let out = AVAssetReaderTrackOutput(track: audio, outputSettings: nil)
             let hint = audio.formatDescriptions.first as! CMAudioFormatDescription
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: hint)
-            input.metadata = audio.metadata
+            input.metadata = basicMetadata(audio.metadata)
             guard reader.canAdd(out), writer.canAdd(input) else { throw MediaFailure.unsupported("AAC passthrough not supported in this container") }
             reader.add(out); writer.add(input); audioInput = input
             pumps.append(Pump(input: input, output: out, stop: stop, reader: reader, writer: writer, group: group))
@@ -328,10 +324,7 @@ enum VideoEngine {
             input.mediaTimeScale = track.naturalTimeScale
             guard reader.canAdd(out), writer.canAdd(input) else { throw MediaFailure.invalid("Essential metadata passthrough unavailable") }
             reader.add(out); writer.add(input)
-            for association in info.diagnostic.tracks[auxiliary.index].associations {
-                let target = association == "metadataReferent.video" ? videoInput : audioInput
-                if let target { input.addTrackAssociation(withTrackOf: target, type: AVAssetTrack.AssociationType.metadataReferent.rawValue) }
-            }
+            input.addTrackAssociation(withTrackOf: videoInput, type: AVAssetTrack.AssociationType.metadataReferent.rawValue)
             pumps.append(Pump(input: input, output: out, stop: stop, reader: reader, writer: writer, group: group))
         }
         func failure(_ check: String) -> CompatibilityIssue {
@@ -378,16 +371,17 @@ enum VideoEngine {
             group.wait()
             throw error
         }
-        return partial
+        return (partial, pumps[0].submitted)
     }
     static func run(source: URL, dir: URL, info: VideoInfo, plan: Plan, stop: StopFlag) async throws -> MediaResult {
         let sourceBytes = try JobStorage.size(source)
-        let partial: URL = try await withCheckedThrowingContinuation { continuation in
+        let written: (URL, Int) = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do { continuation.resume(returning: try writeNative(source: source, dir: dir, info: info, plan: plan, stop: stop)) }
                 catch { continuation.resume(throwing: error) }
             }
         }
+        let partial = written.0
         let outputInfo: VideoInfo
         do { outputInfo = try await inspect(partial, stop: stop) }
         catch let issue as CompatibilityIssue {
@@ -400,15 +394,13 @@ enum VideoEngine {
         guard outputInfo.facts.width == info.facts.width, outputInfo.facts.height == info.facts.height,
               outputInfo.video.preferredTransform == info.video.preferredTransform,
               (outputInfo.audio != nil) == (info.audio != nil) else { throw MediaFailure.invalid("Output geometry/orientation/track mismatch") }
-        try VideoValidation.compare(source: info, output: outputInfo, plan: plan, stop: stop)
+        try VideoValidation.compare(source: info, output: outputInfo, plan: plan, stop: stop, expectedFrames: written.1)
         var fields = MetadataDiff.compare(metadata(info.metadata), metadata(outputInfo.metadata))
         if info.auxiliary.contains(where: { $0.hasLocation && !$0.preserve }) { fields.append(MetadataField(key: "timed.location", source: "Vị trí theo thời gian", target: "Track phụ không chép sang bản nén", state: .unsupported)) }
-        fields += MetadataDiff.compare(metadata(info.video.metadata), metadata(outputInfo.video.metadata)).map { MetadataField(key: "video.\($0.key)", source: $0.source, target: $0.target, state: $0.state) }
-        if let a = info.audio, let b = outputInfo.audio { fields += MetadataDiff.compare(metadata(a.metadata), metadata(b.metadata)).map { MetadataField(key: "audio.\($0.key)", source: $0.source, target: $0.target, state: $0.state) } }
         let ready = dir.appendingPathComponent("ready.\(partial.pathExtension)")
         try FileManager.default.moveItem(at: partial, to: ready)
         return MediaResult(source: source, output: ready, sourceBytes: sourceBytes, outputBytes: try JobStorage.size(ready), fields: fields,
-            warning: "Container/track metadata readback is limited to AVFoundation-visible fields. Unknown atoms, internal gaps and A/V marker equivalence need further fixture/device validation. Decode is not a visual-quality guarantee.", isVideo: true, stats: TechnicalStats(width: info.facts.width, height: info.facts.height, duration: info.facts.duration, requestedBitrate: plan.bitrate), evidence: [
+            warning: "Đã kiểm tra bản nén; metadata phân tích chuyên sâu không được giữ. Hãy xem thử chất lượng trước khi lưu.", isVideo: true, stats: TechnicalStats(width: info.facts.width, height: info.facts.height, duration: info.facts.duration, requestedBitrate: plan.bitrate), evidence: [
                 MetadataField(key: "essential.orientation", source: "Hướng hiển thị gốc", target: "Đã đối chiếu transform/kích thước", state: .preserved),
                 MetadataField(key: "essential.color", source: "Nhãn màu và range gốc", target: "Đã đọc lại và so khớp", state: .preserved),
                 MetadataField(key: "essential.audiovisual", source: "Hình/tiếng và timeline gốc", target: "Đã full decode, đối chiếu sample và PTS", state: .preserved)

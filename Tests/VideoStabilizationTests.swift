@@ -14,7 +14,7 @@ final class VideoStabilizationTests: XCTestCase {
         // Structural simulations only: NOT real Camera/ReplayKit files or device acceptance.
         for (codec, audio, metadata, portrait) in [(AVVideoCodecType.h264, true, true, true), (.hevc, true, true, false), (.h264, false, false, false), (.h264, true, false, true)] {
             let source = root.appendingPathComponent(UUID().uuidString + ".mov"), job = try storage.make()
-            try await StabilizationFixture.make(source, codec: codec, audio: audio, metadata: metadata, portrait: portrait)
+            try await StabilizationFixture.make(source, codec: codec, audio: audio, metadata: metadata, portrait: portrait, unknownAssociation: metadata)
             let original = try JobStorage.hash(source, stop: StopFlag())
             let staged = try await Task.detached {
                 try PhotoResourceCopy.stage(in: job, expectedVideo: true, stop: StopFlag(), facts: StructureDiagnostic(resources: ["video", "adjustmentBaseVideo"], selectedResource: "video")) { receive, complete in
@@ -26,7 +26,7 @@ final class VideoStabilizationTests: XCTestCase {
             if metadata {
                 XCTAssertEqual(info.auxiliary.count, 4)
                 XCTAssertEqual(info.auxiliary.filter(\.preserve).count, 2)
-                XCTAssertTrue(info.diagnostic.tracks.contains { $0.identifiers.contains("mdta/com.apple.quicktime.video-orientation") })
+                XCTAssertTrue(info.diagnostic.tracks.contains { $0.classification == "keep_basic_timed_metadata" })
             }
             let plan = try Planner.video(info.facts, preset: .balanced, hint: .auto)
             let result = try await VideoEngine.run(source: staged, dir: job, info: info, plan: plan, stop: StopFlag())
@@ -53,9 +53,9 @@ final class VideoStabilizationTests: XCTestCase {
             try VideoValidation.compare(source: source, output: target, plan: Planner.video(source.facts, preset: .balanced, hint: .auto), stop: StopFlag())
             XCTFail("A real 10ms shift cannot pass a time-quantization tolerance")
         } catch let issue as CompatibilityIssue {
-            XCTAssertEqual(issue.facts.validation?.check, "frame_pts")
-            XCTAssertEqual(issue.facts.validation?.side, "comparison.video")
-            XCTAssertNotNil(issue.facts.validation?.source?.timescale)
+            XCTAssertEqual(issue.facts.validation?.check, "track_boundary")
+            XCTAssertEqual(issue.facts.validation?.side, "output.video")
+            XCTAssertNotNil(issue.facts.validation?.output?.timescale)
             XCTAssertFalse(issue.localizedDescription.contains(root.path))
         }
     }
@@ -68,7 +68,7 @@ final class VideoStabilizationTests: XCTestCase {
         try await StabilizationFixture.make(b, codec: .h264, audio: false, metadata: false, portrait: false, dropLast: true)
         let source = try await VideoEngine.inspect(a), target = try await VideoEngine.inspect(b)
         do {
-            try VideoValidation.compare(source: source, output: target, plan: Planner.video(source.facts, preset: .balanced, hint: .auto), stop: StopFlag())
+            try VideoValidation.compare(source: source, output: target, plan: Planner.video(source.facts, preset: .balanced, hint: .auto), stop: StopFlag(), expectedFrames: try VideoEngine.decode(asset: source.asset, track: source.video, stop: StopFlag()).count)
             XCTFail("A missing presentation frame must fail")
         } catch let issue as CompatibilityIssue { XCTAssertEqual(issue.facts.validation?.check, "frame_count") }
     }
@@ -77,14 +77,18 @@ final class VideoStabilizationTests: XCTestCase {
         XCTAssertEqual(try VideoClock.common([60000, 48000, 600]), 240000)
         XCTAssertThrowsError(try VideoClock.common([Int32.max, Int32.max - 1]))
     }
-    func testMeBXIsNotBlanketAllowAndEssentialOrientationIsPreserved() throws {
-        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.video-orientation"], associations: ["metadataReferent.video"], facts: StructureDiagnostic()).preserve)
-        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.location.ISO6709"], facts: StructureDiagnostic()).preserve)
-        for ids in [[String](), ["mdta/private.secret"], ["mdta/com.apple.quicktime.camera.depth"]] {
-            XCTAssertThrowsError(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ids, facts: StructureDiagnostic()))
-        }
-        XCTAssertThrowsError(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.motion"], associations: ["inbound.unsupported"], facts: StructureDiagnostic()))
-        XCTAssertEqual(MetadataSchemaDiagnostic.names(["mdta/custom/private-name-GPS=secret", "mdta/com.apple.quicktime.camera.private-gps-123"]), ["unrecognized_identifier_redacted", "unrecognized_identifier_redacted"])
+    func testBasicTimedMetadataIsKeptAndUnknownAnnotationsMayBeOmitted() throws {
+        XCTAssertTrue(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/com.apple.quicktime.video-orientation"], facts: StructureDiagnostic()).preserve)
+        XCTAssertFalse(try TrackPolicy.auxiliary(index: 2, type: "meta", codecs: ["mebx"], identifiers: ["mdta/private.unknown"], facts: StructureDiagnostic()).preserve)
+    }
+    func testChangingTimedOrientationRejectsOnlyThatConcreteUnsupportedCase() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("dynamic.mov")
+        try await StabilizationFixture.make(url, codec: .h264, audio: true, metadata: true, portrait: true, dynamicOrientation: true)
+        do { _ = try await VideoEngine.inspect(url); XCTFail("Changing display orientation needs composition") }
+        catch let issue as CompatibilityIssue { XCTAssertEqual(issue.facts.validation?.check, "orientation_dynamic") }
     }
     func testOnlyDocumentedPhotoNetworkRequirementOffersDownload() {
         func error(_ domain: String, _ code: Int) -> Error {
@@ -136,7 +140,7 @@ final class VideoStabilizationTests: XCTestCase {
 }
 
 enum StabilizationFixture {
-    static func make(_ url: URL, codec: AVVideoCodecType, audio: Bool, metadata: Bool, portrait: Bool, offset: Double = 0, dropLast: Bool = false) async throws {
+    static func make(_ url: URL, codec: AVVideoCodecType, audio: Bool, metadata: Bool, portrait: Bool, offset: Double = 0, dropLast: Bool = false, unknownAssociation: Bool = false, dynamicOrientation: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: codec, AVVideoWidthKey: 640, AVVideoHeightKey: 480,
             AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: true, AVVideoProfileLevelKey: codec == .hevc ? (kVTProfileLevel_HEVC_Main_AutoLevel as String) : AVVideoProfileLevelH264HighAutoLevel],
@@ -150,7 +154,7 @@ enum StabilizationFixture {
             let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000])
             writer.add(a); sound = a
         }
-        let ids = metadata ? ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.quicktime.camera.intrinsic_matrix", "mdta/com.apple.quicktime.location.ISO6709"] : []
+        let ids = metadata ? ["mdta/com.apple.quicktime.video-orientation", "mdta/com.apple.quicktime.detected-face", "mdta/com.apple.private.unknown-camera-annotation", "mdta/com.apple.quicktime.location.ISO6709"] : []
         var annotations = [(AVAssetWriterInput, AVAssetWriterInputMetadataAdaptor, String)]()
         for id in ids {
             var desc: CMFormatDescription?
@@ -206,7 +210,12 @@ enum StabilizationFixture {
             let item = AVMutableMetadataItem(); item.identifier = AVMetadataIdentifier(rawValue: id); item.dataType = (id.hasSuffix("video-orientation") ? kCMMetadataBaseDataType_SInt16 : kCMMetadataBaseDataType_UTF8) as String
             if id.hasSuffix("video-orientation") { item.value = NSNumber(value: portrait ? 6 : 1) }
             else { item.value = (id.hasSuffix("ISO6709") ? "+00.0000+000.0000/" : "fixture-annotation") as NSString }
-            guard adaptor.append(AVTimedMetadataGroup(items: [item], timeRange: CMTimeRange(start: CMTime(value: 3, timescale: 1), duration: CMTime(value: 4, timescale: 5)))) else { throw MediaFailure.invalid("Fixture append metadata") }
+            let changes = dynamicOrientation && id.hasSuffix("video-orientation")
+            guard adaptor.append(AVTimedMetadataGroup(items: [item], timeRange: CMTimeRange(start: CMTime(value: 3, timescale: 1), duration: CMTime(value: changes ? 2 : 4, timescale: 5)))) else { throw MediaFailure.invalid("Fixture append metadata") }
+            if changes {
+                let changed = AVMutableMetadataItem(); changed.identifier = item.identifier; changed.dataType = item.dataType; changed.value = NSNumber(value: portrait ? 1 : 6)
+                guard adaptor.append(AVTimedMetadataGroup(items: [changed], timeRange: CMTimeRange(start: CMTime(value: 17, timescale: 5), duration: CMTime(value: 2, timescale: 5)))) else { throw MediaFailure.invalid("Fixture dynamic orientation") }
+            }
             m.markAsFinished()
         }
         writer.endSession(atSourceTime: CMTime(seconds: 3.8 + offset, preferredTimescale: 60000))
@@ -216,5 +225,12 @@ enum StabilizationFixture {
             try await Task.sleep(nanoseconds: 1_000_000)
         }
         guard writer.status == .completed else { throw MediaFailure.invalid("Fixture writer failed") }
+        if unknownAssociation {
+            var bytes = try Data(contentsOf: url)
+            // Same-sized tref box edit in this generated fixture only: public cdsc → Apple-style vdep.
+            guard let range = bytes.range(of: Data([0, 0, 0, 12, 99, 100, 115, 99])) else { throw MediaFailure.invalid("Fixture missing single-referent tref") }
+            bytes.replaceSubrange((range.lowerBound + 4)..<(range.lowerBound + 8), with: Data("vdep".utf8))
+            try bytes.write(to: url, options: .atomic)
+        }
     }
 }

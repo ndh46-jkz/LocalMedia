@@ -10,14 +10,11 @@ struct ResultReviewView: View {
 
     @State private var showOriginal = false
     @State private var showFullScreenImage = false
+    @State private var confirmReplacement = false
     @State private var showRetrySheet = false
     @State private var retryPreset: Preset = .balanced
     @State private var retryHint: ContentHint = .auto
     @State private var retryImageFormat: ImageOutputFormat = .automatic
-
-    private var summary: MetadataSummary {
-        MetadataSummary.summarize(result.fields)
-    }
 
     private var activeURL: URL {
         showOriginal ? result.source : result.output
@@ -47,10 +44,13 @@ struct ResultReviewView: View {
             retryImageFormat = model.imageOutputFormat
         }
         .fullScreenCover(isPresented: $showFullScreenImage) {
-            FullScreenImageViewer(
-                url: activeURL,
-                label: showOriginal ? "Bản gốc" : "Bản nén"
-            )
+            FullScreenImageViewer(source: result.source, output: result.output, showOriginal: $showOriginal)
+        }
+        .confirmationDialog("Thay thế bản gốc?", isPresented: $confirmReplacement, titleVisibility: .visible) {
+            Button("Lưu, xác minh rồi yêu cầu xóa bản gốc", role: .destructive) { model.savePhotos(replacing: true) }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text("LocalMedia tạo bản nén mới, xác minh lại trước khi yêu cầu iOS xóa đúng bản gốc. Nếu chưa xác minh được, bản gốc được giữ. Không can thiệp Đã xóa gần đây.")
         }
         .sheet(isPresented: $showRetrySheet) {
             RetryPresetSheet(
@@ -192,7 +192,7 @@ struct ResultReviewView: View {
             Text("Khi lưu vào Ảnh, ngày chụp/vị trí từ thư viện nguồn được thiết lập rồi đọc lại khi có quyền. Ngày thêm vào thư viện vẫn là mới; không hứa giữ thứ tự theo ngày thêm.")
                 .font(.caption).foregroundStyle(.secondary)
 
-            DisclosureGroup("Chi tiết kỹ thuật metadata (\(result.comparisonFields.count) trường)") {
+            DisclosureGroup("Chi tiết thông tin cơ bản") {
                 VStack(alignment: .leading, spacing: 10) {
                     if result.fields.isEmpty {
                         Text("Không phát hiện trường metadata đọc được qua ImageIO / AVFoundation.")
@@ -267,7 +267,7 @@ struct ResultReviewView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(result.hasSavings ? "Tôi đồng ý lưu dù thông tin thiết yếu chưa được bảo toàn đầy đủ" : "Tôi vẫn muốn lưu bản sao dù không tiết kiệm đáng kể")
                     .font(.subheadline.weight(.semibold))
-                Text("LocalMedia luôn lưu thành bản sao mới, không bao giờ xóa hoặc ghi đè bản gốc.")
+                Text("Chỉ yêu cầu xóa bản gốc nếu bạn chọn thay thế và bản nén đã lưu được xác minh.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -286,13 +286,19 @@ struct ResultReviewView: View {
             Button {
                 model.savePhotos()
             } label: {
-                Label("Lưu bản nén vào Ảnh", systemImage: "photo.badge.arrow.down")
+                Label("Lưu bản sao", systemImage: "photo.badge.arrow.down")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled((result.requiresWarningAcknowledgment && !model.warningAcknowledged) || model.busy || model.exportAttempted)
+            .disabled(!result.hasSavings || (result.requiresWarningAcknowledgment && !model.warningAcknowledged) || model.busy || model.exportAttempted)
 
+            if model.choice != nil {
+                Button(role: .destructive) { confirmReplacement = true } label: {
+                    Label("Thay thế bản gốc", systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered).controlSize(.large)
+                    .disabled(!result.hasSavings || (result.requiresWarningAcknowledgment && !model.warningAcknowledged) || model.busy || model.exportAttempted)
+            }
             Button {
                 onRequestFilesExport()
             } label: {
@@ -301,7 +307,7 @@ struct ResultReviewView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .disabled((result.requiresWarningAcknowledgment && !model.warningAcknowledged) || model.busy || model.exportAttempted)
+            .disabled(!result.hasSavings || (result.requiresWarningAcknowledgment && !model.warningAcknowledged) || model.busy || model.exportAttempted)
 
             Button(role: .cancel) {
                 onDismiss()
@@ -375,59 +381,20 @@ private struct MediaPreviewPane: View {
 }
 
 struct FullScreenImageViewer: View {
-    let url: URL
-    let label: String
+    let source: URL, output: URL
+    @Binding var showOriginal: Bool
     @Environment(\.dismiss) private var dismiss
-    @State private var scale: CGFloat = 1.0
-    @State private var lastScale: CGFloat = 1.0
-
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let image = UIImage(contentsOfFile: url.path) {
-                    ScrollView([.horizontal, .vertical], showsIndicators: false) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .scaleEffect(scale)
-                            .gesture(
-                                MagnificationGesture()
-                                    .onChanged { value in
-                                        scale = min(5.0, max(1.0, lastScale * value))
-                                    }
-                                    .onEnded { _ in
-                                        lastScale = scale
-                                    }
-                            )
-                            .onTapGesture(count: 2) {
-                                withAnimation {
-                                    if scale > 1.01 {
-                                        scale = 1.0
-                                        lastScale = 1.0
-                                    } else {
-                                        scale = 2.5
-                                        lastScale = 2.5
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                } else {
-                    Text("Không thể mở ảnh")
-                        .foregroundStyle(.white)
-                }
-            }
-            .navigationTitle(label)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarBackground(Color.black.opacity(0.85), for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Đóng") { dismiss() }
-                }
-            }
+            VStack(spacing: 0) {
+                Picker("So sánh", selection: $showOriginal) {
+                    Text("Bản gốc").tag(true); Text("Bản nén").tag(false)
+                }.pickerStyle(.segmented).padding()
+                ImageZoomView(url: showOriginal ? source : output)
+            }.background(Color.black)
+                .navigationTitle(showOriginal ? "Bản gốc" : "Bản nén")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Đóng") { dismiss() } } }
         }
     }
 }

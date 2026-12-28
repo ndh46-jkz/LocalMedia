@@ -31,6 +31,7 @@ struct HomeView: View {
     @State private var selectedTab: HomeTab = .photos
     @State private var pickerRequest: DocumentPickerRequest?
     @State private var confirmExtreme = false
+    @State private var confirmBatchReplacement = false
     @State private var showPrivacySheet = false
 
     var body: some View {
@@ -89,6 +90,12 @@ struct HomeView: View {
             } message: {
                 Text("Mức Nén mạnh là nén có mất dữ liệu cao và có thể làm giảm rõ độ nét chữ và chi tiết chuyển động.")
             }
+            .confirmationDialog("Thay thế \(model.replacementCopies.count) bản gốc đã có bản nén?", isPresented: $confirmBatchReplacement, titleVisibility: .visible) {
+                Button("Xác minh và yêu cầu xóa các bản gốc này", role: .destructive) { model.replaceSavedCopies() }
+                Button("Hủy", role: .cancel) {}
+            } message: {
+                Text("Chỉ áp dụng cho bản nén đã xem, lưu và xác minh trong phiên này. Mục chưa xử lý, lỗi, không tiết kiệm hoặc không xác minh lại được sẽ không bị xóa. iOS sẽ hỏi quyền xóa.")
+            }
             .sheet(isPresented: $showPrivacySheet) {
                 PrivacyDiagnosticsSheet()
             }
@@ -141,6 +148,11 @@ struct HomeView: View {
                 .padding(.vertical, 8)
             }
 
+            if !model.replacementCopies.isEmpty {
+                Button(role: .destructive) { confirmBatchReplacement = true } label: {
+                    Label("Thay thế \(model.replacementCopies.count) bản gốc đã lưu bản nén", systemImage: "arrow.triangle.2.circlepath")
+                }.buttonStyle(.bordered).padding(.horizontal).disabled(model.busy)
+            }
             if model.cloudChoice != nil {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Tải bản gốc đã chọn từ iCloud?").font(.headline)
@@ -495,7 +507,7 @@ private struct PrivacyDiagnosticsSheet: View {
                 Section("Quyền riêng tư & offline") {
                     Text("Nén hoàn toàn trên thiết bị. Có thể tải bản gốc từ iCloud khi cần.")
                         .font(.subheadline)
-                    Text("Chỉ tải bản gốc đã chọn từ iCloud Photos khi bạn xác nhận, có tiến trình và hủy. Không upload, máy chủ nén, analytics hoặc telemetry. Không xóa hay ghi đè bản gốc. iOS có thể đồng bộ ngoài app.")
+                    Text("Chỉ tải bản gốc đã chọn từ iCloud Photos khi bạn xác nhận, có tiến trình và hủy. Không upload, máy chủ nén, analytics hoặc telemetry. Không ghi đè nguồn. Chỉ xóa khi bạn chọn thay thế và bản nén đã lưu được xác minh. iOS có thể đồng bộ ngoài app.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text("Lưu ý cài đặt: LiveContainer dùng chung quyền hệ thống và không cô lập sandbox giữa các app con. Với dữ liệu riêng tư, nên cài độc lập qua SideStore.")

@@ -317,14 +317,16 @@ final class LocalMediaTests: XCTestCase {
             try storage.clean(dir)
         }
     }
-    func testActualUnknownMetadataTrackRejectedWithPreciseCode() async throws {
+    func testUnknownAnnotationDoesNotBlockActualEncode() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let storage = JobStorage(root: root)
         defer { try? FileManager.default.removeItem(at: root) }
         let dir = try storage.make(), source = dir.appendingPathComponent("fixture.mov")
         try await makeVideo(source, points: Array(0..<6), rotated: false, metadataID: "mdta/custom.unknown")
-        do { _ = try await VideoEngine.inspect(source); XCTFail("Unknown metadata must not pass") }
-        catch { XCTAssertEqual((error as? CompatibilityIssue)?.code, "V_AUX_UNKNOWN") }
+        let info = try await VideoEngine.inspect(source)
+        XCTAssertFalse(info.auxiliary[0].preserve)
+        let output = try await VideoEngine.run(source: source, dir: dir, info: info, plan: Planner.video(info.facts, preset: .balanced, hint: .auto), stop: StopFlag())
+        XCTAssertGreaterThan(output.outputBytes, 0)
     }
     func testJPEGToJPEGHEICAndAutomaticPreserveEssentialsAndSource() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

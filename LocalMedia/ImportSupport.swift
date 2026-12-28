@@ -4,9 +4,7 @@ import Foundation
 /// Older SDKs do not publish the name. Accept only the observed video bit, not all unknown bits.
 enum PhotoSubtypeCompatibility {
     static let screenRecording: UInt = 1 << 19
-    static func unknownBits(_ bits: UInt, video: Bool, knownBenign: UInt) -> UInt {
-        bits & ~(knownBenign | (video ? screenRecording : 0))
-    }
+
 }
 struct NativeErrorCode: Codable, Sendable, Equatable {
     let domain: String
