@@ -24,6 +24,8 @@ final class Pump: @unchecked Sendable {
     var failure: Error?
     var pending: CMSampleBuffer?
     let videoEnd: CMTime?
+    var sentEndMarker = false
+    var videoFormat: CMFormatDescription?
     init(input: AVAssetWriterInput, output: AVAssetReaderTrackOutput, stop: StopFlag, reader: AVAssetReader, writer: AVAssetWriter, group: DispatchGroup, videoEnd: CMTime? = nil) {
         self.videoEnd = videoEnd
         self.input = input; self.output = output; self.stop = stop; self.reader = reader; self.writer = writer; self.group = group
@@ -31,12 +33,24 @@ final class Pump: @unchecked Sendable {
     private func nextSample() throws -> CMSampleBuffer? {
         guard let videoEnd else { return output.copyNextSampleBuffer() }
         let current = pending ?? output.copyNextSampleBuffer()
-        guard let current else { return nil }
+        guard let current else {
+            guard !sentEndMarker, let videoFormat else { return nil }
+            sentEndMarker = true
+            // Documented writer marker supplies the final non-audio duration; endSession
+            // alone is not a substitute, and compressed encoder output may omit duration.
+            var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: videoEnd, decodeTimeStamp: videoEnd)
+            var marker: CMSampleBuffer?
+            let status = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: nil, formatDescription: videoFormat, sampleCount: 0, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &marker)
+            guard status == noErr, let marker else { throw VideoValidation.issue(side: "encode.video", check: "tail_marker", expected: "end-duration marker", actual: "OSStatus \(status)") }
+            CMSetAttachment(marker, key: kCMSampleBufferAttachmentKey_EndsPreviousSampleDuration, value: kCFBooleanTrue, attachmentMode: kCMAttachmentMode_ShouldPropagate)
+            return marker
+        }
+        videoFormat = CMSampleBufferGetFormatDescription(current)
         // One-frame lookahead bounds memory and makes the last VFR duration explicit.
         let next = output.copyNextSampleBuffer()
         pending = next
-        let pts = CMSampleBufferGetPresentationTimeStamp(current)
-        let end = next.map { CMSampleBufferGetPresentationTimeStamp($0) } ?? videoEnd
+        let pts = CMSampleBufferGetOutputPresentationTimeStamp(current)
+        let end = next.map { CMSampleBufferGetOutputPresentationTimeStamp($0) } ?? videoEnd
         let duration = CMTimeSubtract(end, pts)
         guard pts.isNumeric, duration.isNumeric, duration > .zero else {
             throw VideoValidation.issue(side: "encode.video", check: "frame_duration", expected: "positive next-PTS/source-tail duration", actual: "invalid VFR sample interval")
@@ -45,6 +59,11 @@ final class Pump: @unchecked Sendable {
         var result: CMSampleBuffer?
         let status = CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: current, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &result)
         guard status == noErr, let result else { throw VideoValidation.issue(side: "encode.video", check: "sample_timing", expected: "copied decoded sample timing", actual: "OSStatus \(status)") }
+        // These durations already describe the displayed interval after source edits.
+        // Leaving source trims attached would apply them a second time at the writer.
+        CMRemoveAttachment(result, key: kCMSampleBufferAttachmentKey_TrimDurationAtStart)
+        CMRemoveAttachment(result, key: kCMSampleBufferAttachmentKey_TrimDurationAtEnd)
+        CMRemoveAttachment(result, key: kCMSampleBufferAttachmentKey_SpeedMultiplier)
         return result
     }
     func cancelAndDrain() {
@@ -332,7 +351,12 @@ enum VideoEngine {
             error = CompatibilityIssue(code: error.code, reason: error.reason, facts: facts)
             return error
         }
-        guard writer.startWriting(), reader.startReading() else { throw failure("writer_start") }
+        guard writer.startWriting() else { throw failure("writer_start") }
+        guard reader.startReading() else {
+            let error = failure("encode_reader_start")
+            writer.cancelWriting()
+            throw error
+        }
         // One common source origin; preserve track offsets and all original PTS.
         writer.startSession(atSourceTime: .zero)
         for (i, pump) in pumps.enumerated() { pump.start(index: i) }

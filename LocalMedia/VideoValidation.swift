@@ -15,6 +15,8 @@ struct DecodedTimeline: Codable, Sendable {
     var first: Double?, end: Double?, firstDTS: Double?, lastDTS: Double?, lastPTS: Double?
     var count = 0, pcmFrames: Int64 = 0
     var countUnit = ""
+    var trimmedStartFrames: Int64 = 0, trimmedEndFrames: Int64 = 0
+    var lastSampleDuration: Double?, lastOutputDuration: Double?
     var sampleRate: Double?, channels: UInt32?
     var timescale: Int32 = 0, trackStart = 0.0, trackEnd = 0.0, trackDuration = 0.0
     var maximumGap = 0.0, maximumFrameDuration = 0.0
@@ -143,7 +145,7 @@ final class DecodeCursor {
         return try autoreleasepool {
             guard let sample = output.copyNextSampleBuffer() else {
                 summary.readerStatus = reader.status.rawValue
-                guard reader.status == .completed, summary.count > 0 else { throw VideoValidation.issue(side: side, check: "reader_complete", expected: "completed, positive decoded count", actual: "status \(reader.status.rawValue), count \(summary.count)", source: side.hasPrefix("source") ? summary : nil, output: side.hasPrefix("output") ? summary : nil, error: reader.error) }
+                guard reader.status == .completed, summary.count > 0, track.mediaType == .video || summary.pcmFrames > 0 else { throw VideoValidation.issue(side: side, check: "reader_complete", expected: "completed, positive decoded count", actual: "status \(reader.status.rawValue), count \(summary.count)", source: side.hasPrefix("source") ? summary : nil, output: side.hasPrefix("output") ? summary : nil, error: reader.error) }
                 if track.mediaType == .video {
                     guard let previous, summary.trackEnd > previous.seconds else { throw VideoValidation.issue(side: side, check: "video_tail", expected: "positive final presentation duration", actual: "track ends at/before last PTS") }
                     summary.maximumFrameDuration = max(summary.maximumFrameDuration, summary.trackEnd - previous.seconds)
@@ -151,9 +153,12 @@ final class DecodeCursor {
                 }
                 return nil
             }
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample), dts = CMSampleBufferGetDecodeTimeStamp(sample)
+            let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample), dts = CMSampleBufferGetDecodeTimeStamp(sample)
             guard CMSampleBufferDataIsReady(sample), pts.isNumeric, pts.seconds.isFinite,
                   track.mediaType != .video || CMSampleBufferGetImageBuffer(sample) != nil else { throw VideoValidation.issue(side: side, check: "decoded_sample", expected: "ready pixel/PCM with finite PTS", actual: "invalid decoded buffer") }
+            let rawDuration = CMSampleBufferGetDuration(sample).seconds, outputDuration = CMSampleBufferGetOutputDuration(sample).seconds
+            summary.lastSampleDuration = rawDuration.isFinite ? rawDuration : nil
+            summary.lastOutputDuration = outputDuration.isFinite ? outputDuration : nil
             if let previous, track.mediaType == .video {
                 guard pts > previous else { throw VideoValidation.issue(side: side, check: "presentation_order", expected: "increasing decoded presentation timestamps", actual: "frame \(summary.count)") }
                 summary.maximumFrameDuration = max(summary.maximumFrameDuration, pts.seconds - previous.seconds)
@@ -162,30 +167,41 @@ final class DecodeCursor {
                 guard let format = CMSampleBufferGetFormatDescription(sample), let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
                       asbd.mSampleRate > 0 else { throw VideoValidation.issue(side: side, check: "pcm_format", expected: "known sample rate", actual: "missing PCM format") }
                 guard let block = CMSampleBufferGetDataBuffer(sample) else { throw VideoValidation.issue(side: side, check: "pcm_data", expected: "decoded PCM block", actual: "no data") }
-                // Hash logical PCM bytes independent of how the decoder groups them into buffers.
-                let length = CMBlockBufferGetDataLength(block)
-                for offset in stride(from: 0, to: length, by: 65536) {
-                    let size = min(65536, length - offset)
+                let rawFrames = CMSampleBufferGetNumSamples(sample)
+                func trimmed(_ key: CFString) -> Int {
+                    guard let dictionary = CMGetAttachment(sample, key: key, attachmentModeOut: nil) as? [String: Any] else { return 0 }
+                    let seconds = CMTimeMakeFromDictionary(dictionary as CFDictionary).seconds
+                    return seconds.isFinite && seconds > 0 ? Int((seconds * asbd.mSampleRate).rounded()) : 0
+                }
+                let startTrim = trimmed(kCMSampleBufferAttachmentKey_TrimDurationAtStart), endTrim = trimmed(kCMSampleBufferAttachmentKey_TrimDurationAtEnd)
+                let frames = rawFrames - startTrim - endTrim
+                guard rawFrames > 0, frames >= 0 else { throw VideoValidation.issue(side: side, check: "pcm_trim", expected: "valid priming/padding window", actual: "raw \(rawFrames), trims \(startTrim)/\(endTrim)") }
+                summary.trimmedStartFrames += Int64(startTrim); summary.trimmedEndFrames += Int64(endTrim)
+                let bytesPerFrame = Int(asbd.mBytesPerFrame), length = CMBlockBufferGetDataLength(block)
+                guard bytesPerFrame > 0, rawFrames * bytesPerFrame <= length else { throw VideoValidation.issue(side: side, check: "pcm_size", expected: "complete canonical interleaved frames", actual: "PCM byte count inconsistent") }
+                // Hash only audible frames. AAC priming/padding are declared trim attachments,
+                // not arbitrary mismatches excused by a packet-sized tolerance.
+                for offset in stride(from: startTrim * bytesPerFrame, to: (rawFrames - endTrim) * bytesPerFrame, by: 65536) {
+                    let size = min(65536, (rawFrames - endTrim) * bytesPerFrame - offset)
                     var bytes = Data(count: size)
                     let status = bytes.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: offset, dataLength: size, destination: $0.baseAddress!) }
                     guard status == noErr else { throw VideoValidation.issue(side: side, check: "pcm_read", expected: "readable decoded PCM", actual: "OSStatus \(status)") }
                     pcmHasher.update(data: bytes)
                 }
-                let frames = CMSampleBufferGetNumSamples(sample)
-                guard frames > 0 else { throw VideoValidation.issue(side: side, check: "pcm_empty", expected: "positive PCM frames", actual: "\(frames)") }
                 summary.sampleRate = asbd.mSampleRate; summary.channels = asbd.mChannelsPerFrame
                 let end = pts.seconds + Double(frames) / asbd.mSampleRate
-                if let priorEnd = summary.end {
+                if let priorEnd = summary.end, frames > 0 {
                     let gap = pts.seconds - priorEnd
                     summary.maximumGap = max(summary.maximumGap, abs(gap))
                     guard abs(gap) <= 1 / asbd.mSampleRate + VideoValidation.quantum(pts, previous ?? pts) else {
                         throw VideoValidation.issue(side: side, check: "pcm_continuity", expected: "contiguous PCM (one frame + time quantization)", actual: "gap/overlap \(gap)s", source: side.hasPrefix("source") ? summary : nil, output: side.hasPrefix("output") ? summary : nil)
                     }
                 }
-                summary.pcmFrames += Int64(frames); summary.end = end
+                summary.pcmFrames += Int64(frames)
+                if frames > 0 { summary.end = end; summary.first = summary.first ?? pts.seconds }
             }
             previous = pts
-            summary.first = summary.first ?? pts.seconds
+            if track.mediaType == .video { summary.first = summary.first ?? pts.seconds }
             summary.lastPTS = pts.seconds
             if dts.isNumeric { summary.firstDTS = summary.firstDTS ?? dts.seconds; summary.lastDTS = dts.seconds }
             summary.count += 1; summary.readerStatus = reader.status.rawValue

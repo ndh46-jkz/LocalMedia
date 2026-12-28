@@ -203,7 +203,7 @@ enum PendingSource { case file(URL), photo(PhotoChoice) }
                     let staged = try await Task.detached { [weak self] in
                         try PhotosAdapter.stage(item, dir: job, stop: flag, consent: consent, progress: { [weak self] value in
                             Task { @MainActor [weak self] in
-                                guard let self, self.dir == job, self.busy, consent != nil else { return }
+                                guard let self, self.dir == job, self.busy, self.phase == .staging, self.downloadProgress != nil, consent != nil else { return }
                                 self.downloadProgress = value
                                 self.stage = "Đang tải bản gốc đã chọn: \(Int(value * 100))%"
                             }
