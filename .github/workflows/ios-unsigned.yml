@@ -1,0 +1,43 @@
+name: Build unsigned iOS IPA
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version | tee /tmp/localmedia-xcode.txt
+          xcrun swift --version | tee /tmp/localmedia-swift.txt
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = '18.5'
+          grep -q '^Xcode 16.4$' /tmp/localmedia-xcode.txt
+          grep -q 'Swift version 6.1.2' /tmp/localmedia-swift.txt
+      - name: Build and package unsigned IPA
+        run: bash scripts/build-unsigned.sh
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalMedia-unsigned-${{ github.sha }}
+          path: |
+            build/LocalMedia-unsigned.ipa
+            build/LocalMedia-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
