@@ -60,6 +60,7 @@ struct CompressionRecord: Codable, Sendable {
         }
         if changed { persist() }
     }
+    func flush() async { await withCheckedContinuation { continuation in writer.async { continuation.resume() } } }
     private func persist() {
         let snapshot = records, url = url
         writer.async {

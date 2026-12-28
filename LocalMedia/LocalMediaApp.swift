@@ -59,6 +59,7 @@ struct HomeView: View {
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) { NavigationLink { CompressionSettingsView() } label: { Image(systemName: "gearshape") } }
                 if model.result == nil && model.source == nil {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button {

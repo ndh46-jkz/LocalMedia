@@ -103,6 +103,9 @@ enum PhotosAdapter {
             request.location = original?.asset.location
             request.isFavorite = original?.asset.isFavorite ?? false
             pending.identifier = request.placeholderForCreatedAsset?.localIdentifier
+            if let id = pending.identifier {
+                do { try recordDestination(id) } catch { pending.error = error }
+            }
             // Destination identifier only, stored privately while commit is uncertain.
             // Recovery never automatically repeats the creation request.
             try? storage.state(dir, "exporting", destinationID: pending.identifier)

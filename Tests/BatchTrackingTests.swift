@@ -1,4 +1,7 @@
 import XCTest
+import ImageIO
+import CoreGraphics
+import UniformTypeIdentifiers
 @testable import LocalMedia
 final class BatchTrackingTests: XCTestCase {
     func testThresholdBoundariesWithoutUIRounding() {
@@ -52,6 +55,52 @@ final class BatchTrackingTests: XCTestCase {
         session.items[5].state = .saving; session.items[5].deletion = .pending
         session.recoverInterruptedItems()
         XCTAssertEqual(session.items[5].state,.needsReview); XCTAssertEqual(session.items[5].deletion,.uncertain)
+    }
+    @MainActor func testIndexPersistsOnlyVerifiedOutputAndInvalidatesEdits() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), url = root.appendingPathComponent("index.json")
+        defer { try? FileManager.default.removeItem(at:root) }
+        let index = CompressionIndex(url:url), date = Date(timeIntervalSince1970:1000)
+        index.update(id:"source",bytes:1000,modified:date)
+        index.update(id:"verified-output",bytes:300,modified:date,preset:.extreme)
+        await index.flush()
+        let restored = CompressionIndex(url:url)
+        XCTAssertNil(restored.records["source"]?.preset)
+        XCTAssertEqual(restored.records["verified-output"]?.preset,.extreme)
+        restored.reconcile([:],fullAccess:false)
+        XCTAssertEqual(restored.records.count,2)
+        restored.reconcile(["verified-output": .some(date.addingTimeInterval(1))],fullAccess:false)
+        XCTAssertNil(restored.records["verified-output"])
+        restored.reconcile([:],fullAccess:true); XCTAssertTrue(restored.records.isEmpty)
+        await restored.flush()
+    }
+    func testJPEGMarkerAndMetadataRemovalDoNotChangeValidatedContent() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let source = root.appendingPathComponent("source.jpg")
+        let ctx = CGContext(data:nil,width:640,height:480,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(CGColor(red:0.2,green:0.5,blue:0.7,alpha:1)); ctx.fill(CGRect(x:0,y:0,width:640,height:480))
+        let destination = CGImageDestinationCreateWithURL(source as CFURL,UTType.jpeg.identifier as CFString,1,nil)!
+        CGImageDestinationAddImage(destination,ctx.makeImage()!,nil); XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let result = try ImageEngine.run(source:source,dir:root,preset:.balanced,stop:StopFlag(),format:.jpeg)
+        let marker = await CompressionMarker.read(result.output)
+        XCTAssertEqual(marker,.balanced)
+        let data = try Data(contentsOf:result.output)
+        var stripped = Data(data.prefix(2)), offset = 2
+        while offset + 4 <= data.count {
+            guard data[offset] == 255 else { XCTFail("Invalid generated JPEG"); break }
+            let kind = data[offset+1]
+            if kind == 218 || kind == 217 { stripped.append(data[offset...]); break }
+            let length = Int(data[offset+2]) * 256 + Int(data[offset+3])
+            guard length >= 2, offset + length + 2 <= data.count else { XCTFail("JPEG segment bounds"); break }
+            if kind != 237 && kind != 225 { stripped.append(data[offset..<(offset + length + 2)]) }
+            offset += length + 2
+        }
+        let copy = root.appendingPathComponent("photos-copy.jpg"); try stripped.write(to:copy)
+        let removedMarker = await CompressionMarker.read(copy)
+        XCTAssertNil(removedMarker)
+        let same = try await SavedPayload.matches(result.output,copy,video:false)
+        XCTAssertTrue(same)
     }
     func testUnknownSizesStayLastBothDirectionsAndFilteringUsesIndexOnly() {
         let rows = [GalleryItemInfo(id:"unknown",date:nil,bytes:nil,preset:nil), GalleryItemInfo(id:"small",date:nil,bytes:100,preset:.compact), GalleryItemInfo(id:"large",date:nil,bytes:200,preset:nil)]

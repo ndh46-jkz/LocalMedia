@@ -67,6 +67,7 @@ struct AutomaticBatchView: View {
             }
             if !batch.running && (batch.session == nil || batch.session?.ended == true) {
                 Section("Phiên mới") {
+                    if batch.session != nil { Text("Phiên mới sẽ thay thế tổng kết hiện tại. Hoàn tất duyệt/xóa nguồn trước; nếu chưa xóa, cả hai bản vẫn được giữ.").font(.caption) }
                     Picker("Phạm vi", selection: $scope) { Text("Đã chọn").tag(0); Text("Chưa nén trong phạm vi hiện tại").tag(1); Text("Album đang xem").tag(2) }
                     Picker("Media", selection: $media) { ForEach(BatchMedia.allCases) { Text($0.title).tag($0) } }
                     Picker("Preset cố định", selection: $preset) { ForEach(Preset.allCases) { Text($0.displayNameVI).tag($0) } }

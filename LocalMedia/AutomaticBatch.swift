@@ -46,7 +46,7 @@ struct BatchSession: Codable, Sendable {
     var potential: Int64 { items.filter { $0.state == .saved && $0.deletion != .deleted }.reduce(0) { $0 + max(0, ($1.sourceBytes ?? 0) - ($1.outputBytes ?? 0)) } }
     var replacedSavings: Int64 { items.filter { $0.deletion == .deleted }.reduce(0) { $0 + max(0, ($1.sourceBytes ?? 0) - ($1.outputBytes ?? 0)) } }
     var addedBytes: Int64 { items.filter { $0.state == .saved && $0.deletion != .deleted }.reduce(0) { $0 + ($1.outputBytes ?? 0) } }
-    var eligibleIDs: Set<String> { Set(items.filter { $0.state == .saved && $0.copy != nil && [.none, .kept].contains($0.deletion) }.map(\.id)) }
+    var eligibleIDs: Set<String> { Set(items.filter { $0.state == .saved && $0.copy?.canReplace == true && [.none, .kept].contains($0.deletion) }.map(\.id)) }
     mutating func recoverInterruptedItems() {
         for index in items.indices {
             if items[index].state == .processing { items[index].state = .pending }

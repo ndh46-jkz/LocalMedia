@@ -1,6 +1,6 @@
 # Tracking, gallery and automatic batch — DEVICE_PENDING
 
-Baseline a40b5e140c6502e7e91974cd1335ce108a7cf0cb, branch feature/tracking-auto-batch.
+Version 0.3.0 (6). Baseline a40b5e140c6502e7e91974cd1335ce108a7cf0cb, branch feature/tracking-auto-batch.
 Existing encoding quality/bitrate/resolution/FPS and validators remain unchanged; only
 optional marker metadata is added. Manual and batch call CompressionJob and the same
 ImageEngine/VideoEngine/PhotosAdapter. Files input remains HOLD. No MiniCC changes.
@@ -43,3 +43,10 @@ saved output tags/presets survive relaunch and source stays untagged; 4) kill ar
 save and verify no blind duplicate; 5) review outputs, delete only corresponding verified
 sources, deny/retry deliberately, and inspect iCloud deletion warning; 6) exercise Camera,
 screen recording, JPEG/HEIC, preview and low-savings manual export. DEVICE_PENDING.
+
+Marker removal fallback verifies decoded image pixels/profile/orientation or unchanged
+compressed audiovisual payload plus full playback validation. Only actual verified saved
+bytes/hashes feed deletion receipts. A durable verified-hash commit record supports
+recovery after Photos normalizes metadata; unresolved pre-verification rewrites remain
+needsReview rather than being blindly saved again. Native JPEG marker-removal and index
+persistence/invalidation tests supplement the large-ID/checkpoint tests.

@@ -25,3 +25,9 @@ Xcode 16.4 / Swift 6.1.2 / SDK 18.5, shared LocalMedia scheme.
 `bash scripts/build-unsigned.sh` packages an unsigned arm64 IPA and SHA-256 file.
 The existing GitHub Actions workflow builds and runs simulator tests. Physical-device
 acceptance remains **DEVICE_PENDING**. Earlier handoffs document historical checkpoints.
+
+Current 0.3 update: [automatic batch, tracking and gallery handoff](AUTOMATIC_BATCH_HANDOFF.md).
+Preset savings defaults are 15/30/45/60%, configurable without changing encoding. Manual
+low-positive savings can be saved deliberately; automatic sessions skip below threshold.
+Verified outputs are indexed/tagged. Automatic sessions checkpoint, pause/resume and save
+as they run; originals are deleted only after explicit final confirmation and revalidation.
